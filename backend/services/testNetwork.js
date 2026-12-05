@@ -28,7 +28,7 @@ const SCAN_SCRIPT = 'test_network.py';
 // Each device is one web login with a 20 s socket timeout; a dead network
 // should come back as errors, not hang the page.
 const SCAN_TIMEOUT_MS = 2 * 60 * 1000;
-const KINDS = ['rtac', 'relay', 'other'];
+const KINDS = ['rtac', 'relay', 'pc', 'other'];
 // The one port an RTAC card shows under its network IP (settings key
 // `testNetworkCardPort`; unset or '' shows none, and a scan reads no port).
 const CARD_PORT = /^Eth_[A-Za-z0-9]{1,4}$/;
@@ -81,6 +81,11 @@ function validateDevices(rows, switchIps = [DEFAULT_SWITCH_IP]) {
       if (user) device.user = user;
       const password = String(row?.password ?? '').trim();
       if (password) device.password = password;
+    }
+    if (kind === 'pc') {
+      // Filled into Remote Desktop's login; the password stays with Windows.
+      const user = String(row?.user ?? '').trim();
+      if (user) device.user = user;
     }
     if (kind === 'relay') {
       const telnet = String(row?.telnetPort ?? '').trim();
@@ -257,11 +262,13 @@ class TestNetworkService {
         const [devices, switches, cardPorts] = await Promise.all([this.devices(), this.switches(), this.cardPorts()]);
         const relays = devices.filter((d) => d.kind === 'relay' && d.networkIp);
         const rtacs = devices.filter((d) => d.kind === 'rtac' && d.networkIp);
-        const [result, relayRows, fids] = await Promise.all([
+        const pcs = devices.filter((d) => d.kind === 'pc' && d.networkIp);
+        const [result, relayRows, fids, pcRows] = await Promise.all([
           this.bridge({ switches: switches.map(({ ip, user, password }) => ({ ip, user, password })), devices, cardPorts }),
           Promise.all(relays.map((d) => this.relays?.scanRow(d)
             ?? { id: d.id, kind: 'relay', model: null, fid: null, error: 'relays are not available' })),
           Promise.all(rtacs.map(async (d) => [d.id, (await this.rtacs?.scanFid(d)) ?? null])),
+          Promise.all(pcs.map((d) => this.pcs?.scanRow(d) ?? { id: d.id, kind: 'pc', error: null })),
         ]);
         const fidOf = new Map(fids);
         const read = new Map((result.switches ?? []).map((s) => [s.ip, s]));
@@ -269,7 +276,7 @@ class TestNetworkService {
         this.#last = {
           bench: devices,
           switches: switches.map((s) => ({ ...(read.get(s.ip) ?? { ip: s.ip, ports: [], vlans: [], error: 'not read' }), name: s.name })),
-          devices: [...(result.devices ?? []).map((d) => ({ kind: 'rtac', fid: fidOf.get(d.id) ?? null, ...d })), ...relayRows],
+          devices: [...(result.devices ?? []).map((d) => ({ kind: 'rtac', fid: fidOf.get(d.id) ?? null, ...d })), ...relayRows, ...pcRows],
           at: new Date().toISOString(),
         };
         this.events?.publish('test-network', {});

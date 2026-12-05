@@ -15,7 +15,15 @@ const bench = [
   { id: '3555-3', kind: 'rtac', networkIp: '10.42.44.37', port: '12' },
   { id: 'Pi', kind: 'other', networkIp: '10.42.44.50', port: '24' },
   { id: 'Laptop', kind: 'other', networkIp: '', port: '23' },
+  { id: 'HMI-1', kind: 'pc', networkIp: '10.42.44.70', port: '20', user: 'operator' },
+  { id: 'ENG-PC', kind: 'pc', networkIp: '10.42.44.71', port: '21' },
 ];
+
+// Bench PCs: ENG-PC is off; opening one only logs (there is no mstsc here).
+const demoRdpCheck = async (ip) => (ip === '10.42.44.71' ? 'no answer on port 3389' : null);
+const demoRdpLaunch = async (file) => {
+  console.log(`[demo] Remote Desktop would open ${file}`);
+};
 
 const mainVlans = [
   { vid: 1, name: 'Default', untagged: [1, 2, 6, 9, 10, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23], tagged: [] },
@@ -505,4 +513,4 @@ function demoRelayClient(device) {
   return fakeRelay(device);
 }
 
-export { demoAcrtac, demoBridge, demoCatalogClient, demoRelayClient, demoRtacClient };
+export { demoAcrtac, demoBridge, demoCatalogClient, demoRdpCheck, demoRdpLaunch, demoRelayClient, demoRtacClient };

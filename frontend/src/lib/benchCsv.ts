@@ -1,6 +1,6 @@
 // The bench device table as CSV — what gets passed around when the switch's
 // wiring changes. One row per device under an Identifier, Kind, Network IP,
-// Switch, Port, Telnet, User, Password header; Kind is RTAC, Relay or Other,
+// Switch, Port, Telnet, User, Password header; Kind is RTAC, Relay, PC or Other,
 // and Switch, Telnet, User and Password may be blank (no switch, port 23,
 // factory SEL / SEL for RTACs, OTTER for relays); a file with no Switch
 // column at all puts every row on the first
@@ -21,7 +21,7 @@ const COLUMNS = [
   { key: 'password', label: 'Password', names: ['password'], optional: true },
 ] as const
 
-const KINDS = { rtac: 'RTAC', relay: 'Relay', other: 'Other' } as const
+const KINDS = { rtac: 'RTAC', relay: 'Relay', pc: 'PC', other: 'Other' } as const
 
 type Row = BenchDevice
 
@@ -70,15 +70,15 @@ export function benchFromCsv(text: string): Row[] {
   return body.map((cells, i) => {
     const get = (key: string) => (at[key] < 0 ? '' : (cells[at[key]] ?? '').trim())
     const kind = (get('kind').toLowerCase() || 'rtac') as BenchDevice['kind']
-    if (!Object.hasOwn(KINDS, kind)) throw new Error(`row ${i + 2}: kind "${get('kind')}" is not RTAC, Relay or Other`)
+    if (!Object.hasOwn(KINDS, kind)) throw new Error(`row ${i + 2}: kind "${get('kind')}" is not RTAC, Relay, PC or Other`)
     const telnet = get('telnetPort')
     return {
       id: get('id'), kind, networkIp: get('networkIp'), port: get('port'),
       // undefined: the file predates switches (Save puts the row on the first)
       switch: at.switch < 0 ? (undefined as unknown as string) : get('switch'),
       ...(kind === 'relay' && telnet ? { telnetPort: Number(telnet) } : {}),
-      ...(kind === 'rtac' && get('user') ? { user: get('user') } : {}),
-      ...(kind !== 'other' && get('password') ? { password: get('password') } : {}),
+      ...((kind === 'rtac' || kind === 'pc') && get('user') ? { user: get('user') } : {}),
+      ...((kind === 'rtac' || kind === 'relay') && get('password') ? { password: get('password') } : {}),
     }
   })
 }

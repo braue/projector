@@ -1721,6 +1721,7 @@ select.testnet-cell.switch { color: var(--muted); }
 select.testnet-cell.kind { font-size: var(--text-sm); font-weight: 600; }
 select.testnet-cell.kind.rtac { color: var(--hue-blue); }
 select.testnet-cell.kind.relay { color: var(--hue-green); }
+select.testnet-cell.kind.pc { color: var(--hue-violet); }
 select.testnet-cell.kind.other { color: var(--muted); }
 select.testnet-cell option { color: var(--ink); font-weight: 400; }
 .testnet-bench-add {

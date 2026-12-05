@@ -14,7 +14,7 @@ import { Router, uploads } from '../lib/router.js';
 const MAX_FILE_BYTES = 4 * 1024 * 1024 * 1024;
 const HEARTBEAT_MS = 25_000;
 
-function testNetworkRoutes(testNetwork, rtac = null, relay = null) {
+function testNetworkRoutes(testNetwork, rtac = null, relay = null, remoteDesktop = null) {
   const router = Router();
   const upload = uploads({ disk: true, maxFileSize: MAX_FILE_BYTES, maxFiles: 1 });
 
@@ -52,6 +52,12 @@ function testNetworkRoutes(testNetwork, rtac = null, relay = null) {
 
   router.post('/ip', async (req, res) => {
     res.json(await testNetwork.setIp(req.body ?? {}));
+  });
+
+  // Open Remote Desktop on a bench PC.
+  router.post('/rdp', async (req, res) => {
+    if (!remoteDesktop) return res.status(404).json({ error: 'Remote Desktop is not available' });
+    return res.json(await remoteDesktop.open(req.body?.device));
   });
 
   router.get('/devices', async (_req, res) => {

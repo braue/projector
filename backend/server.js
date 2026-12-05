@@ -41,6 +41,7 @@ import { RtacCatalog } from './services/rtacCatalog.js';
 import { SelFullText } from './services/selFullText.js';
 import { SelLibrary } from './services/selLibrary.js';
 import { SettingsService } from './services/settings.js';
+import { RemoteDesktopService } from './services/remoteDesktop.js';
 import { RelayService } from './services/relay.js';
 import { RtacService } from './services/rtac.js';
 import { TestNetworkService } from './services/testNetwork.js';
@@ -139,7 +140,12 @@ export async function startServer(options = {}) {
     workspace: tools.workspace,
     client: demo?.demoRelayClient ?? null,
   });
+  const remoteDesktop = new RemoteDesktopService({
+    testNetwork,
+    ...(demo ? { launch: demo.demoRdpLaunch, check: demo.demoRdpCheck } : {}),
+  });
   testNetwork.relays = relay;
+  testNetwork.pcs = remoteDesktop;
   testNetwork.rtacs = rtac;
 
   // The database list can take a while (it spawns the Python bridge) and the
@@ -179,7 +185,7 @@ export async function startServer(options = {}) {
   app.use('/api/todos', todoRoutes(todos));
   app.use('/api/hours', hourRoutes(hours));
   app.use('/api/settings', settingsRoutes(settings));
-  app.use('/api/test-network', testNetworkRoutes(testNetwork, rtac, relay));
+  app.use('/api/test-network', testNetworkRoutes(testNetwork, rtac, relay, remoteDesktop));
   app.use('/api/tools', toolsRoutes(tools, projects));
 
   // The API always speaks JSON, including for failures the routers never see.

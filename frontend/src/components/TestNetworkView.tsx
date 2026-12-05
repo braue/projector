@@ -21,6 +21,7 @@ import {
   fetchSwitches,
   fetchTestNetwork,
   moveTestDevices,
+  openRemoteDesktop,
   readRtacIntoAcrtac,
   rebootRtacs,
   saveBenchDevices,
@@ -49,8 +50,8 @@ import { Button, ContextMenu, Modal, RowAction, Spinner, TextInput } from './ui'
 const DEFAULT_VLAN = 1
 // One hue per VLAN, in VID order — the tree's category hues; VLAN 1 is grey.
 const HUES = ['blue', 'green', 'amber', 'violet', 'pink', 'cyan'].map((h) => `var(--hue-${h})`)
-const KIND_LABEL: Record<BenchDevice['kind'], string> = { rtac: 'RTAC', relay: 'Relay', other: 'Other' }
-const KIND_ORDER: Record<BenchDevice['kind'], number> = { rtac: 0, relay: 1, other: 2 }
+const KIND_LABEL: Record<BenchDevice['kind'], string> = { rtac: 'RTAC', relay: 'Relay', pc: 'PC', other: 'Other' }
+const KIND_ORDER: Record<BenchDevice['kind'], number> = { rtac: 0, relay: 1, pc: 2, other: 3 }
 
 type Filter = 'all' | BenchDevice['kind']
 
@@ -230,7 +231,10 @@ export function TestNetworkView({ active }: { active: boolean }) {
   const cardClick = (d: BenchDevice, e: React.MouseEvent) => {
     if (e.ctrlKey || e.metaKey) return toggle(d.id)
     setSelected(new Set())
-    if (d.kind !== 'other') setOpen(d)
+    if (d.kind === 'pc') {
+      setMenuError(null)
+      openRemoteDesktop(d.id).catch((err) => setMenuError(errorMessage(err)))
+    } else if (d.kind !== 'other') setOpen(d)
   }
   /** The card menu: RTACs only, the whole selection when the card is in it. */
   const cardMenu = (d: BenchDevice, e: React.MouseEvent, shown: BenchDevice[]) => {
@@ -424,7 +428,7 @@ function DevicesView({
     .filter((d) => filter === 'all' || d.kind === filter)
     .sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || a.id.localeCompare(b.id, undefined, { numeric: true })),
   [bench, filter])
-  const filters: [Filter, string][] = [['all', 'All'], ['rtac', 'RTACs'], ['relay', 'Relays'], ['other', 'Other']]
+  const filters: [Filter, string][] = [['all', 'All'], ['rtac', 'RTACs'], ['relay', 'Relays'], ['pc', 'PCs'], ['other', 'Other']]
 
   return (
     <div className="testnet-devices">
@@ -917,12 +921,14 @@ function DeviceCard({
 }) {
   const rtac = device.kind === 'rtac'
   const relay = device.kind === 'relay'
+  const pc = device.kind === 'pc'
   const release = releaseOf(state?.fid)
   const port = cardPort()
   const status = device.kind === 'other' ? null
     : activity || moving ? 'busy'
     : state?.error ? 'bad'
     : relay ? (state?.model ? 'ok' : 'warn')
+    : pc ? (state ? 'ok' : 'warn')
     : state?.project?.state === 'running' ? 'ok' : 'warn'
   return (
     <div
@@ -948,7 +954,7 @@ function DeviceCard({
       onContextMenu={onContextMenu}
       onMouseEnter={onHover && (() => onHover(true))}
       onMouseLeave={onHover && (() => onHover(false))}
-      title={state?.error ?? undefined}>
+      title={state?.error ?? (pc ? 'Open Remote Desktop' : undefined)}>
       <div className="testnet-card-top">
         <span className="testnet-card-name">{device.id}</span>
         {showKind ? (
@@ -971,6 +977,10 @@ function DeviceCard({
             <span className="testnet-proj-name">{activity}</span>
           ) : state?.error ? (
             <span className="testnet-proj-name bad">Unreachable</span>
+          ) : pc ? (
+            <span className="testnet-proj-name" title={device.user ? `Remote Desktop as ${device.user}` : undefined}>
+              {state ? device.user || 'Remote Desktop' : 'Not read'}
+            </span>
           ) : relay ? (
             <span className="testnet-proj-name" title={state?.fid ?? undefined}>{state?.deviceId ?? (state ? 'Online' : 'Not read')}</span>
           ) : state?.project ? (
@@ -991,7 +1001,7 @@ type DraftDevice = Omit<BenchDevice, 'telnetPort'> & { telnetPort: string; key: 
 const blank = (key: number, sw: string): DraftDevice =>
   ({ id: '', kind: 'rtac', networkIp: '', port: '', switch: sw, telnetPort: '', user: '', password: '', key })
 
-const KIND_OPTIONS = (['rtac', 'relay', 'other'] as const).map((value) => ({ value, label: KIND_LABEL[value] }))
+const KIND_OPTIONS = (['rtac', 'relay', 'pc', 'other'] as const).map((value) => ({ value, label: KIND_LABEL[value] }))
 
 /** The table is read fresh on open, never from a scan — saving is a
  *  whole-table replace, and a scan that failed has no table to hand over. */
@@ -1030,8 +1040,8 @@ function BenchModal({
     .map(({ id, kind, networkIp, port, switch: sw, telnetPort, user, password }) => ({
       id, kind, networkIp, port: sw ? port : '', switch: sw,
       ...(kind === 'relay' && telnetPort.trim() ? { telnetPort: Number(telnetPort) } : {}),
-      ...(kind === 'rtac' && user?.trim() ? { user: user.trim() } : {}),
-      ...(kind !== 'other' && password?.trim() ? { password: password.trim() } : {}),
+      ...((kind === 'rtac' || kind === 'pc') && user?.trim() ? { user: user.trim() } : {}),
+      ...((kind === 'rtac' || kind === 'relay') && password?.trim() ? { password: password.trim() } : {}),
     }))
   const save = () => run(async () => {
     if (!draft) return
@@ -1115,9 +1125,9 @@ function BenchModal({
                     <input className="testnet-cell mono" value={d.telnetPort} placeholder="23" aria-label="Telnet port"
                       onChange={(e) => set(d.key, { telnetPort: e.target.value })} />
                   ) : <span />}
-                  {rtac ? (
-                    <input className="testnet-cell mono" value={d.user ?? ''} placeholder="SEL" spellCheck={false}
-                      aria-label="Web login user" onChange={(e) => set(d.key, { user: e.target.value })} />
+                  {rtac || d.kind === 'pc' ? (
+                    <input className="testnet-cell mono" value={d.user ?? ''} placeholder={rtac ? 'SEL' : ''} spellCheck={false}
+                      aria-label={rtac ? 'Web login user' : 'Remote Desktop user'} onChange={(e) => set(d.key, { user: e.target.value })} />
                   ) : <span />}
                   {relay || rtac ? (
                     <input className="testnet-cell mono" value={d.password ?? ''} placeholder={relay ? 'OTTER' : 'SEL'} spellCheck={false}

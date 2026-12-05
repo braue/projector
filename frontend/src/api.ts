@@ -740,12 +740,12 @@ export function startRtacExportJob(args: {
  *  password (blank = SEL's factory OTTER). */
 export interface BenchDevice {
   id: string
-  kind: 'rtac' | 'relay' | 'other'
+  kind: 'rtac' | 'relay' | 'pc' | 'other'
   networkIp: string
   port: string
   switch: string
   telnetPort?: number
-  /** An RTAC's web login user (blank = SEL). */
+  /** An RTAC's web login user (blank = SEL), or the user Remote Desktop fills in for a PC. */
   user?: string
   /** A relay's level 1 password (blank = OTTER), or an RTAC's web password (blank = SEL). */
   password?: string
@@ -771,7 +771,7 @@ export interface TestVlan {
  *  network was read. */
 export interface TestDeviceState {
   id: string
-  kind?: 'rtac' | 'relay'
+  kind?: 'rtac' | 'relay' | 'pc'
   /** The ports the card shows ('A.B.C.D/prefix'), as last read. */
   addresses?: Record<string, { ip: string | null; gateway: string | null }>
   eth02?: string | null
@@ -1111,6 +1111,11 @@ export function rtacCommand(args: { device: string; file: string; command: 'Acti
 }
 
 /** Reboot these RTACs at once (through each one's web page); follow the job. */
+/** Open Windows Remote Desktop on bench PC `device`. */
+export function openRemoteDesktop(device: string): Promise<{ device: string }> {
+  return send('/api/test-network/rdp', 'POST', { device })
+}
+
 export function rebootRtacs(devices: string[]): Promise<{ job: string }> {
   return send('/api/test-network/rtac/reboot', 'POST', { devices })
 }
