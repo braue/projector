@@ -41,6 +41,8 @@ import { RtacCatalog } from './services/rtacCatalog.js';
 import { SelFullText } from './services/selFullText.js';
 import { SelLibrary } from './services/selLibrary.js';
 import { SettingsService } from './services/settings.js';
+import { RelayService } from './services/relay.js';
+import { RtacService } from './services/rtac.js';
 import { TestNetworkService } from './services/testNetwork.js';
 import { TodosService } from './services/todos.js';
 import { createTools } from './services/tools/index.js';
@@ -120,12 +122,25 @@ export async function startServer(options = {}) {
   await projects.init();
   const settings = new SettingsService({ dataDir });
   const testNetwork = new TestNetworkService({
-    dataDir, jobs, events, catalog,
+    dataDir, events, settings,
     bridge: demo?.demoBridge ?? null,
-    acrtac: demo?.demoAcrtac ?? null,
   });
   await testNetwork.init();
   const tools = await createTools({ dataDir, jobs, catalog, settings });
+  const rtac = new RtacService({
+    dataDir, jobs, events, testNetwork, projects,
+    workspace: tools.workspace,
+    client: demo?.demoRtacClient ?? null,
+    acrtac: demo?.demoAcrtac ?? null,
+    catalog,
+  });
+  const relay = new RelayService({
+    dataDir, testNetwork, jobs,
+    workspace: tools.workspace,
+    client: demo?.demoRelayClient ?? null,
+  });
+  testNetwork.relays = relay;
+  testNetwork.rtacs = rtac;
 
   // The database list can take a while (it spawns the Python bridge) and the
   // server is useful without it — projects on disk are fully browsable — so
@@ -164,7 +179,7 @@ export async function startServer(options = {}) {
   app.use('/api/todos', todoRoutes(todos));
   app.use('/api/hours', hourRoutes(hours));
   app.use('/api/settings', settingsRoutes(settings));
-  app.use('/api/test-network', testNetworkRoutes(testNetwork));
+  app.use('/api/test-network', testNetworkRoutes(testNetwork, rtac, relay));
   app.use('/api/tools', toolsRoutes(tools, projects));
 
   // The API always speaks JSON, including for failures the routers never see.
@@ -201,6 +216,7 @@ export async function startServer(options = {}) {
     close: () =>
       new Promise((resolve) => {
         tools.terminal.closeAll();
+        relay.closeAll();
         events.closeAll();
         projects.close();
         shutdownOcr();

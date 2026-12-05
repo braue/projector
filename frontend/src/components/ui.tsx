@@ -41,6 +41,28 @@ export function Button({
   )
 }
 
+/** The round chevron that steps back out of a view (an RTAC's panel, an
+ *  email attachment). `small` sits in a row of 26px chips. */
+export function BackButton({
+  title,
+  small = false,
+  onClick,
+}: {
+  title: string
+  small?: boolean
+  onClick: () => void
+}) {
+  const size = small ? 14 : 16
+  return (
+    <button className={small ? 'ui-back small' : 'ui-back'} title={title} aria-label={title} onClick={onClick}>
+      <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M10 3.5 5.5 8l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.8"
+          strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </button>
+  )
+}
+
 /** A navigation link styled as a Button — downloads and external hrefs. */
 export function LinkButton({
   children,
@@ -235,6 +257,18 @@ export function TextArea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement
 }
 
 /** Checkbox supporting the indeterminate (partially-checked) state. */
+/** A pill that says whether a view re-reads itself on a timer: a green,
+ *  pulsing dot while on, grey while off. */
+export function LiveToggle({ live, onChange }: { live: boolean; onChange: (live: boolean) => void }) {
+  return (
+    <button type="button" className={live ? 'ui-live on' : 'ui-live'} aria-pressed={live}
+      title={live ? 'Updating every few seconds' : 'Not updating'} onClick={() => onChange(!live)}>
+      <span className="ui-live-dot" />
+      Live
+    </button>
+  )
+}
+
 export function Checkbox({
   checked,
   indeterminate = false,

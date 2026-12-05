@@ -434,7 +434,7 @@ export default function App() {
 
         {opened.has('todo') && (
           <div className="todo-pane" hidden={pane !== 'todo'}>
-            <TodoBoard project={project} />
+            <TodoBoard />
           </div>
         )}
 

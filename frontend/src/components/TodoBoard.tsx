@@ -1,17 +1,16 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 
 import { errorMessage } from '../lib/errors'
 import { projectOptions, useProjectList } from '../lib/projectList'
 import { addTodo, clearDone, editTodo, placeTodo, removeTodo, useTodos } from '../lib/todos'
 import type { Todo, TodoStatus } from '../types'
 
-import { Button, InlineNameForm, Modal, SegmentedControl, Select, TextArea, TextInput } from './ui'
+import { Button, InlineNameForm, Modal, Select, TextArea, TextInput } from './ui'
 
 // The todo board: three columns of cards, dragged between and within them.
 // Machine-global like the hours — a card may name a project, but the board
 // is not inside one — so it is a takeover pane beside Test / Tools / Atlas.
-// The margin's project switcher stays up beside it and scopes it to that
-// project's cards; "All" (or no project picked) shows every card.
+// It always shows every card, whatever project is picked (user's call).
 
 const COLUMNS: { status: TodoStatus; label: string }[] = [
   { status: 'todo', label: 'To do' },
@@ -42,12 +41,9 @@ function parseHours(text: string): number | null | undefined {
   return Number.isFinite(n) && n >= 0 ? n : undefined
 }
 
-export function TodoBoard({ project }: { project: string | null }) {
+export function TodoBoard() {
   const todos = useTodos()
   const projects = useProjectList()
-  const [all, setAll] = useState(false)
-  // '' = every project.
-  const filter = all || !project ? '' : project
   const [error, setError] = useState<string | null>(null)
   const [adding, setAdding] = useState<TodoStatus | null>(null)
   // Remounts the add form after each card, so the next can be typed at once.
@@ -59,10 +55,7 @@ export function TodoBoard({ project }: { project: string | null }) {
   const run = (write: Promise<void>) =>
     write.then(() => setError(null), (err) => setError(errorMessage(err)))
 
-  const shown = useMemo(
-    () => (todos ?? []).filter((c) => !filter || c.project === filter),
-    [todos, filter],
-  )
+  const shown = todos ?? []
   const editingCard = todos?.find((c) => c.id === editing) ?? null
 
   const endDrag = () => {
@@ -88,13 +81,6 @@ export function TodoBoard({ project }: { project: string | null }) {
       <header className="preview-header">
         <div className="preview-title-row">
           <h2>Todo</h2>
-          {project && (
-            <SegmentedControl
-              value={all ? 'all' : 'project'}
-              onChange={(v) => setAll(v === 'all')}
-              options={[{ value: 'project', label: project }, { value: 'all', label: 'All' }]}
-            />
-          )}
         </div>
       </header>
 
@@ -129,7 +115,7 @@ export function TodoBoard({ project }: { project: string | null }) {
                   <span className="n">{cards.length}</span>
                   {hours > 0 && <span className="h">{fmtHours(hours)}</span>}
                   <span className="board-spacer" />
-                  {status === 'done' && cards.length > 0 && !filter && (
+                  {status === 'done' && cards.length > 0 && (
                     <button className="board-clear" onClick={() => run(clearDone())}>Clear</button>
                   )}
                   <button className="board-add" title="Add" onClick={() => setAdding(status)}>+</button>
@@ -164,7 +150,7 @@ export function TodoBoard({ project }: { project: string | null }) {
                         key={addKey}
                         placeholder="Title"
                         onCommit={async (title) => {
-                          await addTodo({ title, status, project: filter || null })
+                          await addTodo({ title, status, project: null })
                           setAddKey((k) => k + 1)
                         }}
                         onCancel={() => setAdding(null)}

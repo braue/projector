@@ -52,10 +52,8 @@ class Session:
     HERE, once, never at a call site.
 
       exportexp  confirmed on AcRTAC 2026-09 (see cli_name)
-      upload     not yet seen with a spaced name; quoted on the exportxml
-                 evidence that a pre-quoted name is harmless where the
-                 library quotes it itself
-      rename     the same reasoning as upload (the Test page's Read)
+      importexp  not yet seen with a spaced name; quoted on the exportexp
+                 evidence (the same command builder)
     """
 
     def __init__(self, cli):
@@ -67,11 +65,11 @@ class Session:
     def exportexp(self, *args, name, **kwargs):
         return self._cli.exportexp(*args, name=cli_name(name), **kwargs)
 
-    def upload(self, project, *args, **kwargs):
-        return self._cli.upload(cli_name(project), *args, **kwargs)
-
-    def rename(self, newname, oldname, *args, **kwargs):
-        return self._cli.rename(cli_name(newname), cli_name(oldname), *args, **kwargs)
+    def importexp(self, *args, **kwargs):
+        for key in ("name", "project", "project_name"):
+            if key in kwargs:
+                kwargs[key] = cli_name(kwargs[key])
+        return self._cli.importexp(*args, **kwargs)
 
 
 def wait_on(job):

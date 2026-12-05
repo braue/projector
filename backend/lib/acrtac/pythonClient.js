@@ -188,7 +188,16 @@ function spawnStdinBridge(script, request, { onStderrLine, explain, settleOnExit
       killTree(child);
     };
     signal?.addEventListener('abort', onAbort, { once: true });
-    const fail = (err) => reject(new Error(bridgeMessage(err, lastLines.join('\n'), explain, timeoutMs)));
+    const fail = (err) => {
+      const stderr = lastLines.join('\n');
+      const error = new Error(bridgeMessage(err, stderr, explain, timeoutMs));
+      // What trying again cannot fix: an abort, the backstop timeout, or a
+      // machine without Python / the bridge script / selacrtac. Anything else
+      // (AcRtacCmd falling over, a locked database) may well work next time.
+      error.permanent = Boolean(err.aborted || err.timedOut || err.code === 'ENOENT'
+        || /can't open file/.test(stderr) || /No module named ['"]?selacrtac/.test(stderr));
+      reject(error);
+    };
     const finish = (code, exitSignal) => {
       if (settled) return;
       settled = true;
@@ -196,7 +205,7 @@ function spawnStdinBridge(script, request, { onStderrLine, explain, settleOnExit
       signal?.removeEventListener('abort', onAbort);
       if (code !== 0 || exitSignal || timedOut || aborted) {
         // taskkill ends the bridge with an exit code, not a signal
-        fail({ aborted, killed: timedOut || Boolean(exitSignal), code });
+        fail({ aborted, timedOut, killed: timedOut || Boolean(exitSignal), code });
         return;
       }
       try {

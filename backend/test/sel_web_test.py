@@ -76,18 +76,6 @@ class CapturedPages(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sel_web.parse_ports(bad)
 
-    def test_project_upload_body_is_the_browsers(self):
-        # the capture leaves the file's bytes out; the framing is what's checked
-        body, ctype = sel_web.multipart(
-            [("Project", ("Pineville_35KV_REM2.exp", b"")), ("FilePath", "/Pineville_35KV_REM2.exp")],
-            boundary="----WebKitFormBoundaryjlQ8trUc2wg0hrFw")
-        self.assertEqual(body, (FIX / "rtac_project_upload_body.txt").read_bytes())
-        self.assertEqual(ctype, "multipart/form-data; boundary=----WebKitFormBoundaryjlQ8trUc2wg0hrFw")
-
-    def test_project_listing(self):
-        web = types.SimpleNamespace(post=lambda page: fixture("rtac_project_listing.html"))
-        self.assertEqual(sel_web.project_files(web), {"/Pineville_35KV_REM2.exp": 21919168})
-
     def test_ip_mask(self):
         self.assertEqual(sel_web.ip_mask("10.0.0.5/255.255.255.0"), "10.0.0.5/24")
         for bad in ("10.0.0.5", "10.0.0.0/24", "10.0.0.255/24", "127.0.0.1/8"):
@@ -170,6 +158,9 @@ class FakeRtac:
             return json.dumps({"currentProject": self.current})
         if path == "logout.sel":
             return "{}"
+        if path == "reboot_device.cev":
+            self.rebooted = body
+            return ""
         raise AssertionError(f"RTAC got {path}")
 
 
@@ -231,7 +222,10 @@ class TestNetwork(unittest.TestCase):
         self._sleep, sel_web.time.sleep = sel_web.time.sleep, lambda s: None
         self._orig = sel_web.SelWeb._request
 
+        self.urls = []
+
         def request(web, url, body=None, *a, **kw):
+            self.urls.append(url)
             host, path = re.match(r"https://([^/]+)/?([^?]*)", url).groups()
             if host not in devices:
                 raise sel_web.SelWebError(f"https://{host}: timed out")
@@ -244,18 +238,20 @@ class TestNetwork(unittest.TestCase):
         sel_web.time.sleep = self._sleep
 
     def test_scan(self):
-        out = test_network.scan({"switchIp": "10.42.44.12", "devices": [
+        out = test_network.scan({"switches": ["10.42.44.12"], "devices": [
+            {"id": "relay", "networkIp": "10.42.44.60", "port": "9", "kind": "relay"},
             {"id": "3555-1", "networkIp": "10.42.44.34", "port": "3"},
             {"id": "3532-3", "networkIp": "10.42.44.35", "port": "4", "kind": "rtac"},
             {"id": "gone", "networkIp": "10.42.44.99", "port": "5"},
             {"id": "Pi", "networkIp": "", "port": "24", "kind": "other"},
         ]})
-        self.assertIsNone(out["switch"]["error"])
-        self.assertEqual(out["switch"]["ports"], list(range(1, 25)))
-        vlans = {v["vid"]: v for v in out["switch"]["vlans"]}
+        [switch] = out["switches"]
+        self.assertIsNone(switch["error"])
+        self.assertEqual(switch["ports"], list(range(1, 25)))
+        vlans = {v["vid"]: v for v in switch["vlans"]}
         self.assertEqual(vlans[16]["untagged"], list(range(6, 19)))
         rows = {d["id"]: d for d in out["devices"]}
-        self.assertEqual(set(rows), {"3555-1", "3532-3", "gone"})  # the Pi is not an RTAC
+        self.assertEqual(set(rows), {"3555-1", "3532-3", "gone"})  # neither the Pi nor the relay is an RTAC
         self.assertEqual(rows["3555-1"]["eth02"], "192.168.10.2/24")
         self.assertEqual(rows["3555-1"]["project"], {"name": "Eunice_13KV_REM", "state": "running"})
         self.assertEqual(rows["3532-3"]["project"]["name"], "Station_B")
@@ -346,6 +342,77 @@ class TestNetwork(unittest.TestCase):
             test_network.set_eth02({"networkIp": "10.42.44.35", "ip": "10.42.44.200"})
         self.assertEqual(len(rtac.saves), 1)
 
+    def test_scan_reads_the_card_ports(self):
+        dev = [{"id": "3555-1", "networkIp": "10.42.44.34", "port": "3"}]
+        out = test_network.scan({"switches": [], "devices": dev, "cardPorts": ["Eth_X0", "network", "Eth_Q"]})
+        row = out["devices"][0]
+        self.assertEqual(set(row["addresses"]), {"Eth_X0"})       # Eth_Q: not on this RTAC, no error
+        self.assertIsNone(row["error"])
+        self.assertIsNone(row["eth02"])
+        out = test_network.scan({"switches": [], "devices": dev})   # default: Eth_02
+        self.assertEqual(out["devices"][0]["addresses"]["Eth_02"]["ip"], "192.168.10.2/24")
+
+    def test_logins_come_from_the_bench_or_default_to_sel(self):
+        seen = []
+
+        class Recorder:
+            def __init__(self, ip, user, password, kind):
+                seen.append((ip, user, password, kind))
+
+            def __enter__(self):
+                raise sel_web.SelWebError("stop here")
+
+            def __exit__(self, *a):
+                return False
+
+        real = test_network.sel_web.SelWeb
+        test_network.sel_web.SelWeb = Recorder
+        try:
+            test_network.scan({
+                "switches": [{"ip": "10.0.0.12", "user": "admin", "password": "pw"}, "10.0.0.13"],
+                "devices": [{"id": "a", "networkIp": "10.0.0.34", "user": "ops", "password": "x1"},
+                            {"id": "b", "networkIp": "10.0.0.35"}],
+            })
+            with self.assertRaises(sel_web.SelWebError):
+                test_network.reboot({"networkIp": "10.0.0.34", "user": "ops", "password": "x1"})
+        finally:
+            test_network.sel_web.SelWeb = real
+        self.assertEqual(sorted(seen), sorted([
+            ("10.0.0.12", "admin", "pw", "switch"), ("10.0.0.13", "SEL", "SEL", "switch"),
+            ("10.0.0.34", "ops", "x1", "rtac"), ("10.0.0.35", "SEL", "SEL", "rtac"),
+            ("10.0.0.34", "ops", "x1", "rtac"),
+        ]))
+
+    def test_reboot_is_the_captured_post_and_skips_logout(self):
+        rtac = self.devices["10.42.44.34"]
+        self.assertEqual(test_network.reboot({"networkIp": "10.42.44.34"}), {"rebooting": True})
+        self.assertEqual(rtac.rebooted, f"&session_id={UUID}&session_username=SEL")
+        self.assertIn("https://10.42.44.34/reboot_device.cev", self.urls)   # no cache-buster
+        self.assertFalse(any("logout.sel" in u for u in self.urls))
+        with self.assertRaisesRegex(sel_web.SelWebError, "timed out"):
+            test_network.reboot({"networkIp": "10.42.44.99"})
+
+    def test_interfaces_and_any_port_ip(self):
+        rtac = self.devices["10.42.44.34"]
+        out = test_network.interfaces({"networkIp": "10.42.44.34"})["interfaces"]
+        self.assertEqual(out[1], {"name": "Eth_02", "id": 1, "ipv4": "192.168.10.2/24",
+                                  "gateway": None, "enabled": True})
+        self.assertEqual(len(out), 16)
+        set_ip = test_network.set_ip
+        r = set_ip({"networkIp": "10.42.44.34", "name": "Eth_02", "ip": "172.20.0.9/16", "gateway": "172.20.0.1"})
+        self.assertEqual((r["name"], r["after"], r["changed"]), ("Eth_02", "172.20.0.9/16", True))
+        self.assertEqual((rtac.eth02, rtac.gateway), ("172.20.0.9/16", "172.20.0.1"))
+        r = set_ip({"networkIp": "10.42.44.34", "name": "Eth_02", "ip": "172.20.0.9/16", "gateway": ""})
+        self.assertEqual(rtac.gateway, "")
+        with self.assertRaisesRegex(sel_web.SelWebError, "needs a mask"):
+            set_ip({"networkIp": "10.42.44.34", "name": "Eth_02", "ip": "172.20.0.9"})
+        with self.assertRaisesRegex(sel_web.SelWebError, "is not on 172.20.0.0/16"):
+            set_ip({"networkIp": "10.42.44.34", "name": "Eth_02", "ip": "172.20.0.9/16", "gateway": "10.0.0.1"})
+        with self.assertRaisesRegex(sel_web.SelWebError, "network port's subnet"):
+            set_ip({"networkIp": "10.42.44.34", "name": "Eth_02", "ip": "10.42.44.99/24"})
+        with self.assertRaisesRegex(sel_web.SelWebError, "no Eth_09"):
+            set_ip({"networkIp": "10.42.44.34", "name": "Eth_09", "ip": "172.21.0.9/24"})
+
     def test_odd_current_project_costs_only_its_row(self):
         self.devices["10.42.44.34"].current = "Eunice_13KV_REM"
         self.devices["10.42.44.35"].current = ["?"]
@@ -368,11 +435,12 @@ class TestNetwork(unittest.TestCase):
         self.assertIsNone(rows["boom"]["eth02"])
         self.assertEqual(rows["boom"]["project"]["name"], "Eunice_13KV_REM")
         self.assertIn("RuntimeError: bad page", rows["boom"]["error"])
-        self.assertIsNone(out["switch"]["error"])
+        self.assertIsNone(out["switches"][0]["error"])
 
     def test_switch_down_is_reported_not_raised(self):
-        out = test_network.scan({"switchIp": "10.42.44.200", "devices": []})
-        self.assertIn("timed out", out["switch"]["error"])
+        out = test_network.scan({"switches": ["10.42.44.12", "10.42.44.200"], "devices": []})
+        self.assertIsNone(out["switches"][0]["error"])
+        self.assertIn("timed out", out["switches"][1]["error"])
         self.assertEqual(out["devices"], [])
 
     def test_runs_without_selacrtac(self):
@@ -427,55 +495,23 @@ class AcrtacBridge(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exactly one project"):
             self.export(projects=["A", "B"], format="xml", flat=True)
 
-    def test_upload(self):
-        sent = []
-        self.cli._cli.upload = lambda project, host, user, password=None: sent.append((project, host, user, password))
-        out = acrtac_bridge.cmd_upload(self.cli, {"project": "Station A", "host": "10.42.44.34"})
-        self.assertEqual(out, {"project": "Station A", "host": "10.42.44.34"})
-        self.assertEqual(sent, [('"Station A"', "10.42.44.34", "SEL", "SEL")])
-
-    def fake_db(self, projects, rtac_runs, fails=False):
-        """A database of `projects` whose read() adds `rtac_runs` (refusing
-        a name already there, as overwrite=False should)."""
-        db = set(projects)
-        log = []
+    def test_import_exp_takes_a_free_name(self):
+        exp = Path(self.dir.name) / "Station A.exp"
+        exp.write_text("exp")
+        db = {"Station A"}
+        seen = []
         cli = self.cli._cli
         cli.listprojects = lambda: [types.SimpleNamespace(name=n) for n in db]
 
-        def rename(new, old):
-            new, old = new.strip('"'), old.strip('"')
-            assert old in db and new not in db, (new, old)
-            db.discard(old); db.add(new); log.append(("rename", new, old))
-
-        def read(host, user, password=None, overwrite=None):
-            log.append(("read", host, overwrite))
-            if fails or rtac_runs in db:
-                return "Could not read the project"
-            db.add(rtac_runs)
-        cli.rename, cli.read = rename, read
-        return db, log
-
-    def test_read_new_project(self):
-        db, log = self.fake_db({"Other"}, "Station A")
-        out = acrtac_bridge.cmd_read(self.cli, {"host": "10.42.44.34", "project": "Station A"})
-        self.assertEqual(out, {"name": "Station A"})
-        self.assertEqual(log, [("read", "10.42.44.34", False)])
-
-    def test_read_keeps_the_database_copy(self):
-        db, log = self.fake_db({"Station A", "Station A_1"}, "Station A")
-        out = acrtac_bridge.cmd_read(self.cli, {"host": "10.42.44.34", "project": "Station A"})
-        self.assertEqual(out, {"name": "Station A_2"})
-        self.assertEqual(db, {"Station A", "Station A_1", "Station A_2"})
-
-    def test_read_failure_puts_the_original_back(self):
-        db, log = self.fake_db({"Station A"}, "Station A", fails=True)
-        with self.assertRaisesRegex(RuntimeError, "Could not read"):
-            acrtac_bridge.cmd_read(self.cli, {"host": "10.42.44.34", "project": "Station A"})
-        self.assertEqual(db, {"Station A"})
-        # project unknown to the scan and already in the database: read refuses, nothing moved
-        with self.assertRaisesRegex(RuntimeError, "Could not read"):
-            acrtac_bridge.cmd_read(self.cli, {"host": "10.42.44.34"})
-        self.assertEqual(db, {"Station A"})
+        def importexp(file, name):
+            seen.append((Path(file).name, name))
+            db.add(name.strip('"'))
+        cli.importexp = importexp
+        out = acrtac_bridge.cmd_import_exp(self.cli, {"file": str(exp), "name": "Station A"})
+        self.assertEqual(out, {"name": "Station A_1"})
+        self.assertEqual(seen, [("Station A.exp", '"Station A_1"')])
+        with self.assertRaisesRegex(RuntimeError, "no such file"):
+            acrtac_bridge.cmd_import_exp(self.cli, {"file": str(exp) + "x"})
 
     def test_exp(self):
         out = self.export(projects=["Cloud HQ"], format="exp")
@@ -488,16 +524,16 @@ class SessionQuoting(unittest.TestCase):
         calls = []
         cli = types.SimpleNamespace(
             exportexp=lambda **kw: calls.append(("exportexp", kw["name"])),
-            upload=lambda project, *a, **kw: calls.append(("upload", project)),
+            importexp=lambda **kw: calls.append(("importexp", kw["name"])),
             exportxml=lambda **kw: calls.append(("exportxml", kw["name"])),
         )
         session = acrtac_common.Session(cli)
         session.exportexp(name="Cloud HQ", file="x.exp")
-        session.upload("Cloud HQ", "10.0.0.1", "SEL", password="SEL")
+        session.importexp(file="x.exp", name="Cloud HQ")
         session.exportxml(name="Cloud HQ", directory="d")   # quotes itself: untouched
-        session.upload("NoSpaces", "10.0.0.1", "SEL")
-        self.assertEqual(calls, [("exportexp", '"Cloud HQ"'), ("upload", '"Cloud HQ"'),
-                                 ("exportxml", "Cloud HQ"), ("upload", "NoSpaces")])
+        session.importexp(file="x.exp", name="NoSpaces")
+        self.assertEqual(calls, [("exportexp", '"Cloud HQ"'), ("importexp", '"Cloud HQ"'),
+                                 ("exportxml", "Cloud HQ"), ("importexp", "NoSpaces")])
 
 
 if __name__ == "__main__":

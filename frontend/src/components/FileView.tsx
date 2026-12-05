@@ -15,7 +15,7 @@ import { useDebounced } from '../lib/useDebounced'
 import { useFetch } from '../lib/useFetch'
 import type { FileParts, FileViewModel, InnerChain, PdfMatch, SheetModel } from '../types'
 import { FindBar, useFindInPage } from './FindBar'
-import { Button } from './ui'
+import { BackButton, Button } from './ui'
 
 // The in-app viewers for plain files: images (with the text OCR read off
 // them), workbooks and CSV as a grid, Word documents as HTML, decks as their
@@ -724,7 +724,7 @@ function MailBody({
         {shown.length > 0 && (
           <div className="mail-attachments">
             {open !== null && (
-              <button className="mail-attachment back" onClick={() => setOpen(null)}>‹ Message</button>
+              <BackButton small title="Back to the message" onClick={() => setOpen(null)} />
             )}
             {shown.map((a) => (
               <button

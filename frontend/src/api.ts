@@ -734,13 +734,30 @@ export function startRtacExportJob(args: {
 
 // --- Test network ---------------------------------------------------------------
 
-/** One bench device: its identifier ("3555-1"), whether it is an RTAC, the
- *  network IP it is reached at (optional for non-RTACs), and its switch port. */
+/** One bench device: its identifier ("3555-1"), its kind, the network IP it
+ *  is reached at (optional for Other), and the switch it is plugged into (by
+ *  IP; '' for none) with its port there. Relays may carry a Telnet port (23) and a level 1
+ *  password (blank = SEL's factory OTTER). */
 export interface BenchDevice {
   id: string
-  kind: 'rtac' | 'other'
+  kind: 'rtac' | 'relay' | 'other'
   networkIp: string
   port: string
+  switch: string
+  telnetPort?: number
+  /** An RTAC's web login user (blank = SEL). */
+  user?: string
+  /** A relay's level 1 password (blank = OTTER), or an RTAC's web password (blank = SEL). */
+  password?: string
+}
+
+/** One switch tab: a name and its IP (all SEL-2730M). */
+export interface TestSwitch {
+  name: string
+  ip: string
+  /** Its web login (blank = SEL / SEL). */
+  user?: string
+  password?: string
 }
 
 export interface TestVlan {
@@ -750,12 +767,29 @@ export interface TestVlan {
   tagged: number[]
 }
 
-/** What one bench RTAC said when the network was read. */
+/** What one bench RTAC (Eth_02, project) or relay (ID) said when the
+ *  network was read. */
 export interface TestDeviceState {
   id: string
-  eth02: string | null
-  gateway: string | null
-  project: { name: string; state: string } | null
+  kind?: 'rtac' | 'relay'
+  /** The ports the card shows ('A.B.C.D/prefix'), as last read. */
+  addresses?: Record<string, { ip: string | null; gateway: string | null }>
+  eth02?: string | null
+  gateway?: string | null
+  project?: { name: string; state: string } | null
+  model?: string | null
+  fid?: string | null
+  deviceId?: string | null
+  /** A relay's last settings summary, if one was read. */
+  settings?: RelaySummary | null
+  error: string | null
+}
+
+export interface TestSwitchState {
+  name: string
+  ip: string
+  ports: number[]
+  vlans: TestVlan[]
   error: string | null
 }
 
@@ -763,7 +797,7 @@ export interface TestScan {
   at: string
   /** The bench table the scan ran against. */
   bench: BenchDevice[]
-  switch: { ip: string; ports: number[]; vlans: TestVlan[]; error: string | null }
+  switches: TestSwitchState[]
   devices: TestDeviceState[]
 }
 
@@ -771,8 +805,82 @@ export function fetchTestNetwork(): Promise<{ scan: TestScan | null; scanning: b
   return get('/api/test-network')
 }
 
-export function scanTestNetwork(switchIp: string): Promise<TestScan> {
-  return send('/api/test-network/scan', 'POST', { switchIp })
+export function scanTestNetwork(): Promise<TestScan> {
+  return send('/api/test-network/scan', 'POST', {})
+}
+
+export async function fetchSwitches(): Promise<TestSwitch[]> {
+  return (await get<{ switches: TestSwitch[] }>('/api/test-network/switches')).switches
+}
+
+/** Whole-list replace; `moved` ({old IP: new IP}) takes a switch's devices
+ *  along to its new address. Devices on a removed switch are left on none. */
+export async function saveSwitches(switches: TestSwitch[], moved: Record<string, string> = {}): Promise<TestSwitch[]> {
+  return (await send<{ switches: TestSwitch[] }>('/api/test-network/switches', 'PUT', { switches, moved })).switches
+}
+
+// --- One bench relay, over Telnet at access level 1 -----------------------------
+
+const relayBase = (device: string) => `/api/test-network/relay/${encodeURIComponent(device)}`
+
+export interface RelayOverview {
+  device: string
+  model: string | null
+  fid: string | null
+  partNumber: string | null
+  serial: string | null
+  deviceId: string | null
+  fields: Record<string, string>
+  status: string
+}
+
+export function fetchRelayOverview(device: string): Promise<RelayOverview> {
+  return get(`${relayBase(device)}/overview`)
+}
+
+/** What Projector keeps from a relay's settings. */
+export interface RelaySummary {
+  rid: string | null
+  tid: string | null
+  group: string | null
+  ratios: Record<string, string>
+  ports: { port: string; ip: string; subnet: string | null; gateway: string | null; protocol: string | null }[]
+  at: string
+}
+
+export interface RelaySetting {
+  section: string
+  key: string
+  value: string
+}
+
+/** One settings class: '' (active group), G, 1-6, P1-P5/PF, L1-L6, R, F. */
+export function fetchRelaySettings(device: string, cls: string): Promise<{ command: string; settings: RelaySetting[]; text: string; at: string }> {
+  return get(`${relayBase(device)}/settings?class=${encodeURIComponent(cls)}`)
+}
+
+export async function fetchRelaySummary(device: string): Promise<RelaySummary | null> {
+  return (await get<{ summary: RelaySummary | null }>(`${relayBase(device)}/summary`)).summary
+}
+
+/** Read the relay's settings again and keep the summary. */
+export function readRelaySummary(device: string): Promise<RelaySummary> {
+  return send(`${relayBase(device)}/summary`, 'POST', {})
+}
+
+export type RelayRead = 'met' | 'tar' | 'his' | 'ser' | 'sta'
+
+export function readRelay(device: string, what: RelayRead): Promise<{ command: string; text: string; at: string }> {
+  return get(`${relayBase(device)}/read/${what}`)
+}
+
+export function relayCommand(device: string, command: string): Promise<{ command: string; text: string }> {
+  return send(`${relayBase(device)}/command`, 'POST', { command })
+}
+
+/** Save event `event`'s CEV report; the job's result drags onto a tree folder. */
+export function saveRelayEvent(args: { device: string; event: number }): Promise<{ job: string }> {
+  return send('/api/test-network/relay/event', 'POST', args)
 }
 
 /** Put bench devices' switch ports on VLAN `vid` (untagged), in one switch
@@ -798,6 +906,31 @@ export function setTestEth02(args: { device: string; ip: string }): Promise<{ sc
   return send('/api/test-network/eth02', 'POST', args)
 }
 
+/** One RTAC Ethernet port as its settings page reads. */
+export interface RtacPort {
+  name: string
+  id: number
+  ipv4: string | null
+  gateway: string | null
+  enabled: boolean | null
+}
+
+/** Every port on a bench RTAC with its address; `reachedAt` is the network IP. */
+export function fetchRtacPorts(device: string): Promise<{ device: string; reachedAt: string; interfaces: RtacPort[] }> {
+  return get(`/api/test-network/interfaces?device=${encodeURIComponent(device)}`)
+}
+
+/** Set any port's address ('A.B.C.D/prefix') and gateway ('' for none). */
+export function setRtacPortIp(args: { device: string; name: string; ip: string; gateway: string }): Promise<{
+  name: string
+  before: string
+  after: string
+  changed: boolean
+  scan: TestScan | null
+}> {
+  return send('/api/test-network/ip', 'POST', args)
+}
+
 export async function fetchBenchDevices(): Promise<BenchDevice[]> {
   const body = await get<{ devices: BenchDevice[] }>('/api/test-network/devices')
   return body.devices
@@ -814,15 +947,199 @@ export function writeAcrtacConnections(): Promise<{ file: string; added: string[
   return send('/api/test-network/acrtac-connections', 'POST', {})
 }
 
-/** Send AcRTAC database project `project` to bench RTAC `device`; follow the job. */
-export function uploadToTestRtac(args: { device: string; project: string; switchIp: string }): Promise<{ job: string }> {
-  return send('/api/test-network/upload', 'POST', args)
+
+// --- One bench RTAC, through its JSON API ------------------------------------
+
+const rtacBase = (device: string) => `/api/test-network/rtac/${encodeURIComponent(device)}`
+
+/** What /api/v1/id, /status, /fingerprint and the active project's system
+ *  settings said; a part that failed is null with its error in `errors`.
+ *  `mark` is the fingerprint Projector last left the RTAC with. */
+export interface RtacOverview {
+  device: string
+  id: {
+    SerialNumber?: string
+    BIOSVersion?: string
+    FID?: { Raw?: string; Product?: string; Type?: string; BuildId?: string; Date?: string }
+    Hardware?: { SystemVersion?: string }
+    LicensedFeatures?: { Id: string; Name: string }[]
+  } | null
+  status: {
+    Online?: boolean
+    Project?: { State?: string }
+    Memory?: { UsedBytes?: number; AvailableBytes?: number }
+    Storage?: { UsedBytes?: number; AvailableBytes?: number }
+    Time?: { Value?: string; Source?: string; Accuracy?: string }
+    BootTime?: string
+    UpTime?: string
+    RAID?: { Status?: string }
+  } | null
+  fingerprint: string | null
+  system: { NominalFrequency?: number; StationName?: string; CompanyName?: string } | null
+  errors: Record<string, string>
+  mark: { fingerprint: string; project: string | null; at: string } | null
+  changed: boolean
 }
 
-/** Read the project bench RTAC `device` runs into the AcRTAC database and
- *  open it in the AcRTAC GUI; follow the job. */
-export function readTestRtac(args: { device: string }): Promise<{ job: string }> {
-  return send('/api/test-network/read', 'POST', args)
+export interface RtacConnection {
+  Name: string
+  Manufacturer?: string
+  Model?: string
+  Service?: string
+  VirtualPort?: number
+  Status?: 'Online' | 'Offline' | 'Disabled' | string
+  MessageCount?: {
+    Status?: { Failures?: number; Successes?: number }
+    Total?: { Sent?: number; Received?: number }
+  }
+  Egress?: { Physical?: string; Interface?: string; Address?: string; Port?: number }[]
+}
+
+export interface RtacInterface {
+  Name: string
+  MACAddress?: string
+  Link?: boolean
+  Enabled?: boolean | string
+  Statistics?: {
+    Received?: { Bytes?: number; Packets?: { Success?: number; Error?: number; Drop?: number } }
+    Transmitted?: { Bytes?: number; Packets?: { Success?: number; Error?: number; Drop?: number; Collision?: number } }
+  }
+}
+
+export interface RtacPorts {
+  Ethernet?: {
+    Interface: string
+    Enabled: boolean
+    TCP?: { Port: number; State: string; Service: string }[]
+    UDP?: { Port: number; State: string; Service: string }[]
+  }[]
+}
+
+export interface RtacSymbol {
+  name: string
+  type: string | null
+  task: string | null
+}
+
+export type TagValue = string | number | boolean | null | Record<string, unknown>
+
+export function fetchRtacOverview(device: string): Promise<RtacOverview> {
+  return get(`${rtacBase(device)}/overview`)
+}
+
+export function fetchRtacConnections(device: string): Promise<{ connections: RtacConnection[] }> {
+  return get(`${rtacBase(device)}/connections`)
+}
+
+export function fetchRtacNetwork(device: string): Promise<{
+  network: { Hostname?: string; Interfaces?: RtacInterface[] } | null
+  ports: RtacPorts | null
+  errors: Record<string, string>
+}> {
+  return get(`${rtacBase(device)}/network`)
+}
+
+export function fetchRtacSymbols(device: string, filter: string): Promise<{ symbols: RtacSymbol[]; total: number }> {
+  return get(`${rtacBase(device)}/tags?filter=${encodeURIComponent(filter)}`)
+}
+
+export function writeRtacSymbol(device: string, name: string, value: string | number | boolean): Promise<{ name: string; value: TagValue }> {
+  return send(`${rtacBase(device)}/tags`, 'PUT', { name, value })
+}
+
+/** Follow tags live (Server-Sent Events); returns a function that stops. */
+export function watchRtacSymbols(
+  device: string,
+  names: string[],
+  on: {
+    values: (values: { name: string; value: TagValue }[]) => void
+    problem: (message: string | null) => void
+  },
+): () => void {
+  const query = names.map((n) => `name=${encodeURIComponent(n)}`).join('&')
+  const source = new EventSource(`${rtacBase(device)}/tags/watch?${query}`)
+  source.addEventListener('values', (e) => {
+    on.problem(null)
+    on.values(JSON.parse((e as MessageEvent).data))
+  })
+  source.addEventListener('problem', (e) => {
+    const body = JSON.parse((e as MessageEvent).data)
+    on.problem(body.message)
+    if (body.fatal) source.close()
+  })
+  return () => source.close()
+}
+
+export function fetchWatchList(project: string): Promise<{ project: string; tags: string[] }> {
+  return get(`/api/test-network/rtac/watch-lists?project=${encodeURIComponent(project)}`)
+}
+
+export function saveWatchList(project: string, tags: string[]): Promise<{ project: string; tags: string[] }> {
+  return send('/api/test-network/rtac/watch-lists', 'PUT', { project, tags })
+}
+
+export function fetchRtacProjects(device: string): Promise<{ files: string[]; running: string | null }> {
+  return get(`${rtacBase(device)}/projects`)
+}
+
+export function deleteRtacProject(device: string, file: string): Promise<{ files: string[]; running: string | null }> {
+  return send(`${rtacBase(device)}/projects?file=${encodeURIComponent(file)}`, 'DELETE')
+}
+
+/** A file to send: a project tree entry, or one picked from disk. */
+export type RtacSource = { project: string; path: string } | File
+
+function withSource(url: string, source: RtacSource, fields: Record<string, string>): Promise<{ job: string }> {
+  if (source instanceof File) {
+    const form = new FormData()
+    for (const [k, v] of Object.entries(fields)) form.append(k, v)
+    form.append('file', source)
+    return send(`${url}-file`, 'POST', form)
+  }
+  return send(url, 'POST', { ...fields, source })
+}
+
+/** Upload an .exp to the RTAC and (by default) activate it; follow the job. */
+export function uploadRtacProject(args: { device: string; source: RtacSource; activate: boolean }): Promise<{ job: string }> {
+  return withSource('/api/test-network/rtac/upload', args.source, {
+    device: args.device, activate: String(args.activate),
+  })
+}
+
+export function rtacCommand(args: { device: string; file: string; command: 'Activate' | 'Reload' }): Promise<{ job: string }> {
+  return send('/api/test-network/rtac/command', 'POST', args)
+}
+
+/** Reboot these RTACs at once (through each one's web page); follow the job. */
+export function rebootRtacs(devices: string[]): Promise<{ job: string }> {
+  return send('/api/test-network/rtac/reboot', 'POST', { devices })
+}
+
+/** Send AcRTAC database project `project`: AcRTAC exports it to an .exp
+ *  here, then it goes over the RTAC API like any other. Follow the job. */
+export function uploadRtacDatabaseProject(args: { device: string; project: string; activate: boolean }): Promise<{ job: string }> {
+  return send('/api/test-network/rtac/upload-database', 'POST', args)
+}
+
+/** Several at once: each RTAC its own database project, exported once,
+ *  sent one RTAC after another — one job, queued behind other uploads and
+ *  reads. */
+export function uploadRtacDatabaseProjects(args: { items: { device: string; project: string }[]; activate: boolean }): Promise<{ job: string }> {
+  return send('/api/test-network/rtac/upload-database', 'POST', args)
+}
+
+/** Read: download the running project over the RTAC API, import it into
+ *  the AcRTAC database and open it there (several: imported, not opened).
+ *  Follow the job. */
+export function readRtacIntoAcrtac(args: { device: string } | { devices: string[] }): Promise<{ job: string }> {
+  return send('/api/test-network/rtac/read', 'POST', args)
+}
+
+/** Stage + upgrade one .upg on each device in turn, as one job. */
+export function upgradeRtacFirmware(args: { devices: string[]; source: RtacSource }): Promise<{ job: string }> {
+  return withSource('/api/test-network/rtac/firmware', args.source, {
+    devices: args.devices.join(','),
+  })
 }
 
 // --- DWGEN (drawing generator) -------------------------------------------------

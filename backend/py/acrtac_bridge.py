@@ -1,5 +1,7 @@
-"""The AcRTAC database bridge: list its projects, export them, send one to an
-RTAC, read one back from an RTAC.
+"""The AcRTAC database bridge: list its projects, export them, and import an
+.exp into it. Nothing here talks to an RTAC: the Test pane moves projects to
+and from an RTAC over its own JSON API (lib/rtacApi.js) and only hands this
+bridge the .exp files on this machine.
 
 The one bridge behind lib/acrtac/pythonClient.js createAcRtacClient — the
 tree's "Download from AcRTAC", the RTAC Exporter tool, and every project
@@ -8,8 +10,7 @@ picker all come through here. One JSON request on STDIN:
     {"command": "list"}
     {"command": "export", "projects": [...], "format": "xml" | "exp",
      "directory": ..., "projectPassword": null, "flat": false}
-    {"command": "upload", "project": ..., "host": "10.42.44.34"}
-    {"command": "read", "host": "10.42.44.34", "project": "Station A" | null}
+    {"command": "import_exp", "file": "C:/.../Station A.exp", "name": "Station A"}
 
 `export` writes each project into `directory` as a folder of XML (or one
 .exp file), narrating on stderr; one project failing never stops the rest.
@@ -21,6 +22,7 @@ exit. Session and framing live in acrtac_common.py.
 """
 
 import contextlib
+import inspect
 import json
 import os
 import sys
@@ -72,77 +74,50 @@ def cmd_export(cli, request):
     return {"results": results}
 
 
-def cmd_upload(cli, request):
-    # The Test page's per-RTAC upload: AcRTAC sends and activates the database
-    # project over the RTAC's network address. The Session quotes the name.
-    project, host = request["project"], request["host"]
-    say(f"… {project} → {host}")
-    wait_on(cli.upload(project, host, "SEL", password="SEL"))
-    say(f"✓ {project} → {host}")
-    return {"project": project, "host": host}
-
-
 def free_name(base, taken):
+    if base not in taken:
+        return base
     n = 1
     while f"{base}_{n}" in taken:
         n += 1
     return f"{base}_{n}"
 
 
-def cmd_read(cli, request):
-    # The Test page's Read: pull whatever the RTAC runs into the database,
-    # never over a project already there. readasleft did that itself but is
-    # missing from the installed selacrtac, so this uses `read` and works out
-    # the name from the database listing before and after, not from read's
-    # reply. `project` is the RTAC's running project as the last scan saw it;
-    # when the database already has one by that name it is parked under a
-    # temporary name for the read, the new copy renamed to a free variant
-    # (Name_1), and the original put back — on failure too.
-    host, expect = request["host"], request.get("project")
-    names = lambda: {p.name for p in cli.listprojects()}
-    before = names()
-    if hasattr(cli, "readasleft"):
-        say(f"… reading {host}")
-        result = str(cli.readasleft(host, "SEL", password="SEL") or "").strip()
-        if result not in names():
-            raise RuntimeError(result or f"AcRTAC read nothing from {host}")
-        say(f"✓ {host} → {result}")
-        return {"name": result}
-
-    parked = free_name(f"{expect}_projector_parked", before) if expect in before else None
-    baseline = before
-    if parked:
-        say(f"… {expect} is already in the database; keeping it as it is")
-        wait_on(cli.rename(parked, expect))
-        baseline = before - {expect} | {parked}
+def import_exp_kwargs(cli, file, name):
+    """Map {file, name} onto the installed importexp, whose keyword names
+    are not documented here (exportexp takes file= and name=)."""
+    params = set()
     try:
-        say(f"… reading {host}")
-        reply = cli.read(host, "SEL", password="SEL", overwrite=False)
-        wait_on(reply)
-        after = names()
-        new = after - baseline
-        if len(new) != 1:
-            remark = reply.strip() if isinstance(reply, str) else ""
-            raise RuntimeError(remark or f"AcRTAC read nothing new from {host}")
-        name = new.pop()
-        if parked:
-            target = free_name(expect, after | before)
-            wait_on(cli.rename(target, name))
-            name = target
-    finally:
-        if parked:
-            if expect in names():
-                say(f"! {expect} is taken; the original is kept as {parked}")
-            else:
-                wait_on(cli.rename(expect, parked))
-    say(f"✓ {host} → {name}")
+        params = set(inspect.signature(cli._cli.importexp).parameters)
+    except (TypeError, ValueError, AttributeError):
+        pass
+    pick = lambda *names: next((n for n in names if n in params), names[0])
+    return {pick("file", "path", "filename"): file, pick("name", "project", "project_name"): name}
+
+
+def cmd_import_exp(cli, request):
+    # The Test pane's Read: the RTAC's running project, already downloaded
+    # over the RTAC API, into the database — never over a project already
+    # there (it lands as Name_1, Name_2, ...).
+    file = request["file"]
+    if not Path(file).is_file():
+        raise RuntimeError(f"no such file: {file}")
+    if not hasattr(cli._cli, "importexp"):
+        raise RuntimeError("this selacrtac has no importexp")
+    before = {p.name for p in cli.listprojects()}
+    name = free_name(str(request.get("name") or Path(file).stem), before)
+    say(f"… importing {Path(file).name} as {name}")
+    wait_on(cli.importexp(**import_exp_kwargs(cli, file, name)))
+    if name not in {p.name for p in cli.listprojects()}:
+        raise RuntimeError(f"AcRTAC did not import {Path(file).name}")
+    say(f"✓ {name}")
     return {"name": name}
 
 
 def main():
     request = json.load(sys.stdin)
     handler = {
-        "list": cmd_list, "export": cmd_export, "upload": cmd_upload, "read": cmd_read,
+        "list": cmd_list, "export": cmd_export, "import_exp": cmd_import_exp,
     }[request["command"]]
 
     def run(cli):

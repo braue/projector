@@ -31,10 +31,8 @@ import ssl
 import time
 import urllib.error
 import urllib.request
-import uuid
 from functools import cached_property
 from html.parser import HTMLParser
-from pathlib import Path
 from urllib.parse import quote
 
 TIMEOUT = 20
@@ -97,15 +95,16 @@ class SelWeb:
             m = _TOKEN_RE.search(self._request(self.base + "/"))
             if not m:
                 raise SelWebError(f"{self.base}: no temp_auth_token on the login page (is this an RTAC?)")
-            body = (f"session_username={self.username}&password={self.password}"
+            body = (f"session_username={form_value(self.username)}&password={form_value(self.password)}"
                     f"&auto_login=false&temp_auth_token={m.group(1)}")
             reply = self._request(f"{self.base}/auth.sel?{self._cb()}", body).strip()
             m = _UUID_RE.fullmatch(reply)
             if not m:
                 raise SelWebError(f"{self.base}: login rejected ({reply[:80]!r})")
         else:
-            body = (f"session_username={self.username}&password={self.password}"
-                    f"&session_username={self.username}")  # sent twice, as the browser does
+            user = form_value(self.username)
+            body = (f"session_username={user}&password={form_value(self.password)}"
+                    f"&session_username={user}")  # sent twice, as the browser does
             reply = self._json(self._request(f"{self.base}/auth.sel?{self._cb()}", body), "auth.sel")
             m = _UUID_RE.fullmatch(str(reply.get("message", "")).strip())
             if reply.get("status") != "success" or not m:
@@ -117,7 +116,7 @@ class SelWeb:
         url = f"{self.base}/{page}"
         if cache_bust:
             url += ("&" if "?" in url else "?") + self._cb()
-        body = f"&session_id={self.session_id}&session_username={self.username}"
+        body = f"&session_id={self.session_id}&session_username={form_value(self.username)}"
         if extra:
             body += "&" + extra.lstrip("&")
         return self._request(url, body)
@@ -205,6 +204,13 @@ class _Page(HTMLParser):
     def handle_endtag(self, tag):
         if tag == "select":
             self._select = None
+
+
+def form_value(value):
+    """A login value in a form body: only what would split or garble the
+    body (& = + %) is escaped, so a password that worked before still goes
+    as it did."""
+    return re.sub(r"[%&+=]", lambda m: f"%{ord(m.group(0)):02X}", str(value))
 
 
 def js_encode(value):
@@ -373,6 +379,53 @@ def find_interface(web, name):
         if page.name:
             seen.append(page.name)
     raise SelWebError(f"no {name} on this RTAC (interfaces found: {', '.join(seen) or 'none'})")
+
+
+def find_interfaces(web, names):
+    """{name: page or None} for each of `names` (e.g. ['Eth_02', 'Eth_F']),
+    reading pages in find_interface's order and stopping once all are found.
+    A port this RTAC lacks is None, not an error."""
+    want = {n: None for n in names}
+    if not want:
+        return want
+    for iface_id in [1, 0, *range(2, 16)]:
+        try:
+            page = read_interface(web, iface_id)
+        except SelWebError:
+            continue
+        if page.name in want and want[page.name] is None:
+            want[page.name] = page
+            if all(p is not None for p in want.values()):
+                break
+    return want
+
+
+def read_interfaces(web, ids=range(16)):
+    """Every Ethernet port the RTAC has a settings page for, in id order:
+    [{"name", "id", "ipv4": 'A.B.C.D/prefix' | None, "gateway": str | None,
+      "enabled": bool | None}]. An id with no page (or a page this code can't
+    title) is skipped."""
+    out, seen = [], set()
+    for iface_id in ids:
+        try:
+            page = read_interface(web, iface_id)
+        except SelWebError:
+            continue
+        if not page.name or page.name in seen:
+            continue
+        seen.add(page.name)
+        row = {"name": page.name, "id": iface_id, "ipv4": None, "gateway": None, "enabled": None}
+        try:
+            row["ipv4"] = page.ipv4
+        except SelWebError:
+            pass
+        try:
+            row["gateway"] = page.gateway or None
+            row["enabled"] = page.checked("enable_nic") == "true"
+        except SelWebError:
+            pass
+        out.append(row)
+    return out
 
 
 def set_interface_ip(web, name, target, gateway, reached_at):
@@ -649,59 +702,27 @@ def delete_vlan(web, vid):
     return {"vid": vid, "name": vlans[vid]["name"], "ports": ports}
 
 
-# --- RTAC: project upload + activate -----------------------------------------
+# --- RTAC: what runs, and reboot ---------------------------------------------
 #
-# What the Project Management page does (capture 10.42.44.25, 2026-10-02):
-#
-#   POST /api/v1/projects            multipart: Project=<file>.exp, FilePath=/<file>.exp
-#                                    201 {"FilePath": "<file>.exp"}
-#   POST /api/v1/projects/<stem>/commands   {"Command": "Activate"}
-#                                    201 {"Id": <uuid>}
-#   GET  /api/v1/projects/<stem>/commands/<id>   polled about once a second:
-#        {"Command": "Activate", "Logs": [{"Type": "Information", "Message": ...}]}
-#        Validating... Loading Settings... Loading Binaries... Committing...
-#        Reconfiguring... Complete
-#
-# The API calls carry no session_id in their bodies and no auth header, so
-# they ride the login's cookie (the capture's cookies were stripped by the
-# browser's HAR export; SelWeb's cookie jar keeps whatever auth.sel sets).
-# The project is named on the RTAC by its file's stem, and update.sel's
-# `currentProject` confirms it took: {"name": <stem>, "state": "running"}.
-
-API = "api/v1/projects"
-UPLOAD_TIMEOUT = 15 * 60       # one socket operation while sending/accepting the .exp
-ACTIVATE_TIMEOUT = 30 * 60     # the whole activation, polled
-POLL_S = 1
-POLL_MISSES = 30               # consecutive failed polls tolerated (the RTAC reconfigures)
-_LISTING_RE = re.compile(
-    r"downloadFile\('download_frame', 'project_uploader', '([^']*)'\).*?"
-    r'id="size_\d+">\s*(\d+)', re.S)
+# Projects go on and off an RTAC over its JSON API (lib/rtacApi.js); the web
+# page is used only for what that API lacks.
 
 
-def multipart(fields, boundary=None):
-    """(body, content_type) for multipart/form-data. `fields` is
-    [(name, value)] where value is str, or (filename, bytes) for a file."""
-    boundary = boundary or f"----ProjectorFormBoundary{uuid.uuid4().hex}"
-    parts = []
-    for name, value in fields:
-        if isinstance(value, tuple):
-            filename, data = value
-            head = (f'Content-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'
-                    "Content-Type: application/octet-stream\r\n\r\n")
-        else:
-            head, data = f'Content-Disposition: form-data; name="{name}"\r\n\r\n', value.encode()
-        parts.append(f"--{boundary}\r\n".encode() + head.encode() + data + b"\r\n")
-    body = b"".join(parts) + f"--{boundary}--\r\n".encode()
-    return body, f"multipart/form-data; boundary={boundary}"
+def reboot_device(web):
+    """Reboot the RTAC: Settings → Device Reset → Reboot Device, as the 3350
+    capture (2026-12-04) sends it — one POST to reboot_device.cev with the
+    session body and no cache-buster; the RTAC answers 200 with an empty body
+    and drops off the network about a second later. The session dies with it,
+    so it is forgotten here rather than logged out (that would only time out)."""
+    if web.kind != "rtac":
+        raise SelWebError("only an RTAC reboots from here")
+    reply = web.post("reboot_device.cev", cache_bust=False)
+    web.session_id = None
+    return reply.strip()
 
 
-def project_files(web):
-    """{'/<file>.exp': size} — the RTAC's uploaded project files, from the
-    Project Management page's listing."""
-    html = web.post("project_upload.sel")
-    if "project_upload_table" not in html:
-        raise SelWebError("project_upload.sel isn't the Project Management listing this tool knows")
-    return {path: int(size) for path, size in _LISTING_RE.findall(html)}
+
+
 
 
 def current_project(web):
@@ -722,65 +743,6 @@ def current_project(web):
     return {"name": str(name) if name else None, "state": str(state) if state else None}
 
 
-def rtac_file_name(path):
-    """The name an .exp is stored under on the RTAC. Its stem is what the RTAC
-    calls the project, and it rides in an API URL and a multipart header, so
-    anything outside [A-Za-z0-9_.-] becomes '_'."""
-    stem = Path(path).stem
-    return "".join(c if c.isascii() and (c.isalnum() or c in "_.-") else "_" for c in stem) + ".exp"
 
 
-def upload_project(web, exp_path):
-    """Send `exp_path` to the RTAC's project store (as rtac_file_name). A
-    same-named file already there with the same size is taken as this one (a
-    retry, or a rerun) and not sent again — the capture shows no overwrite.
-    Returns the stored file's stem, the name the RTAC knows the project by."""
-    name = rtac_file_name(exp_path)
-    remote = f"/{name}"
-    exp = Path(name)
-    data = Path(exp_path).read_bytes()
-    web.post("update.sel?check_only=true")  # the page's session check before acting
-    body, content_type = multipart([("Project", (exp.name, data)), ("FilePath", remote)])
-    try:
-        reply = web.api_json(API, body, content_type, timeout=UPLOAD_TIMEOUT)
-    except SelWebError as e:
-        if project_files(web).get(remote) == len(data):
-            return exp.stem
-        raise SelWebError(f"the RTAC refused {exp.name}: {e}") from e
-    if str(reply.get("FilePath", "")).lstrip("/") != exp.name:
-        raise SelWebError(f"the RTAC stored {exp.name} as {reply.get('FilePath')!r}")
-    return exp.stem
 
-
-def activate_project(web, stem, log=lambda line: None):
-    """Activate the uploaded project `stem` and follow it to "Complete",
-    narrating each step. Confirms by update.sel's currentProject."""
-    path = f"{API}/{quote(stem, safe='')}/commands"
-    web.post("update.sel?check_only=true")
-    reply = web.api_json(path, json.dumps({"Command": "Activate"}), "application/json")
-    if not reply.get("Id"):
-        raise SelWebError(f"activating {stem}: no command id back ({reply!r})")
-    deadline, seen, misses = time.monotonic() + ACTIVATE_TIMEOUT, 0, 0
-    while True:
-        time.sleep(POLL_S)
-        try:
-            logs = web.api_json(f"{path}/{reply['Id']}").get("Logs") or []
-            misses = 0
-        except SelWebError:
-            misses += 1  # the web server can stall while the RTAC reconfigures
-            if misses >= POLL_MISSES:
-                raise
-            continue
-        for entry in logs[seen:]:
-            log(f"{entry.get('Type', '?')}: {entry.get('Message', '')}")
-        seen = len(logs)
-        if errors := [e for e in logs if str(e.get("Type", "")).lower() == "error"]:
-            raise SelWebError(f"activating {stem}: {errors[-1].get('Message')}")
-        if any(e.get("Message") == "Complete" for e in logs):
-            break
-        if time.monotonic() > deadline:
-            raise SelWebError(f"activating {stem}: not complete after {ACTIVATE_TIMEOUT // 60} minutes")
-    now = current_project(web)
-    if now.get("name") != stem or now.get("state") != "running":
-        raise SelWebError(f"activation said Complete, but the RTAC runs {now.get('name')!r} "
-                          f"({now.get('state')})")

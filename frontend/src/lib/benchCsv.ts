@@ -1,6 +1,10 @@
 // The bench device table as CSV — what gets passed around when the switch's
 // wiring changes. One row per device under an Identifier, Kind, Network IP,
-// Port header; Kind is RTAC or Other. Reading takes the header in any order
+// Switch, Port, Telnet, User, Password header; Kind is RTAC, Relay or Other,
+// and Switch, Telnet, User and Password may be blank (no switch, port 23,
+// factory SEL / SEL for RTACs, OTTER for relays); a file with no Switch
+// column at all puts every row on the first
+// switch. Reading takes the header in any order
 // and case (Excel's BOM and CRLF too) and refuses rows it can't place,
 // rather than guessing; the server's checks still run on Save.
 
@@ -10,17 +14,24 @@ const COLUMNS = [
   { key: 'id', label: 'Identifier', names: ['identifier', 'id'] },
   { key: 'kind', label: 'Kind', names: ['kind', 'type'] },
   { key: 'networkIp', label: 'Network IP', names: ['network ip', 'networkip', 'network_ip', 'ip'] },
-  { key: 'port', label: 'Port', names: ['port', 'switch port'] },
+  { key: 'switch', label: 'Switch', names: ['switch', 'switch ip'], optional: true },
+  { key: 'port', label: 'Port', names: ['port', 'switch port'], optional: true },
+  { key: 'telnetPort', label: 'Telnet', names: ['telnet', 'telnet port'], optional: true },
+  { key: 'user', label: 'User', names: ['user', 'username', 'user name'], optional: true },
+  { key: 'password', label: 'Password', names: ['password'], optional: true },
 ] as const
 
-type Row = Pick<BenchDevice, 'id' | 'kind' | 'networkIp' | 'port'>
+const KINDS = { rtac: 'RTAC', relay: 'Relay', other: 'Other' } as const
+
+type Row = BenchDevice
 
 const quote = (cell: string) => (/[",\r\n]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell)
 
 export function benchToCsv(devices: Row[]): string {
   const lines: string[][] = [COLUMNS.map((c) => c.label)]
   for (const d of devices) {
-    lines.push([d.id, d.kind === 'other' ? 'Other' : 'RTAC', d.networkIp, d.port])
+    lines.push([d.id, KINDS[d.kind], d.networkIp, d.switch, d.port,
+      d.telnetPort ? String(d.telnetPort) : '', d.user ?? '', d.password ?? ''])
   }
   return lines.map((cells) => cells.map(quote).join(',')).join('\r\n') + '\r\n'
 }
@@ -54,14 +65,20 @@ export function benchFromCsv(text: string): Row[] {
   if (!header) throw new Error('the CSV is empty')
   const names = header.map((h) => h.trim().toLowerCase())
   const at = Object.fromEntries(COLUMNS.map((c) => [c.key, names.findIndex((n) => (c.names as readonly string[]).includes(n))]))
-  const missing = COLUMNS.filter((c) => at[c.key] < 0).map((c) => c.label)
+  const missing = COLUMNS.filter((c) => at[c.key] < 0 && !('optional' in c)).map((c) => c.label)
   if (missing.length) throw new Error(`the CSV has no ${missing.join(', ')} column${missing.length > 1 ? 's' : ''}`)
   return body.map((cells, i) => {
-    const get = (key: string) => (cells[at[key]] ?? '').trim()
-    const kind = get('kind').toLowerCase()
-    if (kind && kind !== 'rtac' && kind !== 'other') {
-      throw new Error(`row ${i + 2}: kind "${get('kind')}" is not RTAC or Other`)
+    const get = (key: string) => (at[key] < 0 ? '' : (cells[at[key]] ?? '').trim())
+    const kind = (get('kind').toLowerCase() || 'rtac') as BenchDevice['kind']
+    if (!Object.hasOwn(KINDS, kind)) throw new Error(`row ${i + 2}: kind "${get('kind')}" is not RTAC, Relay or Other`)
+    const telnet = get('telnetPort')
+    return {
+      id: get('id'), kind, networkIp: get('networkIp'), port: get('port'),
+      // undefined: the file predates switches (Save puts the row on the first)
+      switch: at.switch < 0 ? (undefined as unknown as string) : get('switch'),
+      ...(kind === 'relay' && telnet ? { telnetPort: Number(telnet) } : {}),
+      ...(kind === 'rtac' && get('user') ? { user: get('user') } : {}),
+      ...(kind !== 'other' && get('password') ? { password: get('password') } : {}),
     }
-    return { id: get('id'), kind: kind === 'other' ? 'other' : 'rtac', networkIp: get('networkIp'), port: get('port') }
   })
 }
