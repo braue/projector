@@ -28,6 +28,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import { DEFAULT_RELEASES_DIR, listReleases, parseFirmware, pickRelease } from '../lib/firmwareReleases.js';
 import { runStdinBridge } from '../lib/acrtac/pythonClient.js';
 import { httpError } from '../lib/http.js';
 import { JsonFile } from '../lib/jsonFile.js';
@@ -40,7 +41,7 @@ const EXPLAIN = {
   python: 'Python was not found on PATH — AcRTAC needs it.',
   selacrtac: 'Python is installed but the selacrtac package is missing, so AcRTAC cannot be used from here.',
 };
-const SYMBOL_LIST_MAX = 2000;
+const SYMBOL_LIST_MAX = 100_000;
 const WATCH_MAX = 200;
 const TIMING = {
   pollMs: 1000,
@@ -222,8 +223,11 @@ class RtacService {
     const all = [id, status, fingerprint, system];
     if (all.every((r) => r.status === 'rejected')) throw httpError(502, message(id.reason));
     const value = (r) => (r.status === 'fulfilled' ? r.value : null);
+    // An endpoint this RTAC's firmware lacks (404) or won't read (405) is
+    // just absent — those rows don't show — not an error worth a line.
+    const lacking = (r) => r.status === 'rejected' && [404, 405].includes(r.reason?.status);
     const errors = Object.fromEntries([['id', id], ['status', status], ['fingerprint', fingerprint], ['system', system]]
-      .filter(([, r]) => r.status === 'rejected').map(([k, r]) => [k, message(r.reason)]));
+      .filter(([, r]) => r.status === 'rejected' && !lacking(r)).map(([k, r]) => [k, message(r.reason)]));
     const mark = (await this.marks.read())[device.id] ?? null;
     const now = typeof value(fingerprint) === 'string' ? value(fingerprint) : null;
     return {
@@ -734,6 +738,43 @@ class RtacService {
 
   // --- firmware ------------------------------------------------------------------
 
+  /** Where the firmware library is (setting firmwareReleasesDir). */
+  async #releasesDir() {
+    const set = String((await this.testNetwork.settings?.get?.())?.firmwareReleasesDir ?? '').trim();
+    return set || DEFAULT_RELEASES_DIR;
+  }
+
+  /** Every .upg in the firmware library, newest first; `error` when the
+   *  folder can't be read (no drive here), with an empty list. */
+  async releases() {
+    const root = await this.#releasesDir();
+    try {
+      const list = await listReleases(root);
+      return { root, releases: list.map(({ file, ...r }) => r), error: null };
+    } catch (err) {
+      return { root, releases: [], error: err?.code === 'ENOENT' ? `${root} not found` : message(err) };
+    }
+  }
+
+  /** Each device's file for a library release label (R156-V1): the newest
+   *  build of it for that device's model, from the FID it reports now. */
+  async #releaseSources(devices, label) {
+    const root = await this.#releasesDir();
+    const library = await listReleases(root).catch((err) => {
+      throw httpError(400, err?.code === 'ENOENT' ? `${root} not found` : message(err));
+    });
+    const sources = new Map();
+    const missing = [];
+    await Promise.all(devices.map(async (device) => {
+      const fid = parseFirmware(fidOf(await this.#api(device).id().catch(() => null)));
+      const pick = fid && pickRelease(library, label, fid.model);
+      if (pick) sources.set(device.id, { file: pick.file, name: pick.name });
+      else missing.push(fid ? `${device.id} (${fid.model})` : `${device.id} (firmware unknown)`);
+    }));
+    if (missing.length) throw httpError(400, `no ${label} in ${root} for ${missing.join(', ')}`);
+    return sources;
+  }
+
   /** Stage and upgrade one .upg on each of `devices`, one after another — one
    *  job. Each is followed until it answers with a different FID; one that
    *  fails is reported and the next goes on. */
@@ -742,13 +783,22 @@ class RtacService {
       .map((d) => String(d).trim()).filter(Boolean))];
     let source;
     let devices;
+    // A library release gives each device its own model's file; a dropped
+    // or tree .upg goes to them all.
+    let perDevice = null;
+    const release = String(payload?.release ?? '').trim();
     try {
       if (!ids.length) throw httpError(400, 'pick at least one RTAC');
       devices = await Promise.all(ids.map((id) => this.#device(id)));
-      source = upload
-        ? { file: upload.path, name: upload.originalname, temp: true }
-        : await this.#treeFile(payload?.source);
-      if (!/(\.upg|^[^.]+)$/i.test(source.name)) throw httpError(400, `${source.name} is not an .upg`);
+      if (release && !upload) {
+        perDevice = await this.#releaseSources(devices, release);
+        source = { name: release };
+      } else {
+        source = upload
+          ? { file: upload.path, name: upload.originalname, temp: true }
+          : await this.#treeFile(payload?.source);
+        if (!/(\.upg|^[^.]+)$/i.test(source.name)) throw httpError(400, `${source.name} is not an .upg`);
+      }
     } catch (err) {
       if (upload) await rm(upload.path, { force: true });
       throw err;
@@ -762,7 +812,7 @@ class RtacService {
           meta.current = device.id;
           const step = (p) => handle.progress((i + p) / devices.length);
           try {
-            const fid = await this.#upgradeOne(handle, device, source, step);
+            const fid = await this.#upgradeOne(handle, device, perDevice?.get(device.id) ?? source, step);
             meta.done.push(device.id);
             handle.log(`${device.id}: ✓ ${fid}`);
           } catch (err) {

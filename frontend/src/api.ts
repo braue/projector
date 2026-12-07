@@ -1141,10 +1141,31 @@ export function readRtacIntoAcrtac(args: { device: string } | { devices: string[
 }
 
 /** Stage + upgrade one .upg on each device in turn, as one job. */
-export function upgradeRtacFirmware(args: { devices: string[]; source: RtacSource }): Promise<{ job: string }> {
+/** Upgrade firmware: a dropped / tree .upg goes to every device; a library
+ *  `release` (R156-V1) sends each device its own model's file. */
+export function upgradeRtacFirmware(args: { devices: string[]; source: RtacSource } | { devices: string[]; release: string }): Promise<{ job: string }> {
+  if ('release' in args) {
+    return send('/api/test-network/rtac/firmware', 'POST', { devices: args.devices.join(','), release: args.release })
+  }
   return withSource('/api/test-network/rtac/firmware', args.source, {
     devices: args.devices.join(','),
   })
+}
+
+/** One .upg in the firmware library (I:\ReleasesField), read from its name. */
+export type FirmwareRelease = {
+  /** Its folder's name under the library root: 3555, 3530-4. */
+  model: string
+  release: string
+  version: string
+  label: string
+  z: string | null
+  date: string | null
+  name: string
+}
+
+export function fetchFirmwareReleases(): Promise<{ root: string; releases: FirmwareRelease[]; error: string | null }> {
+  return get('/api/test-network/rtac/firmware-releases')
 }
 
 // --- DWGEN (drawing generator) -------------------------------------------------

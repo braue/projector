@@ -1750,7 +1750,9 @@ select.testnet-cell option { color: var(--ink); font-weight: 400; }
 }
 .rtacp-proj { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-md); }
 .rtacp-proj.bad { color: var(--bad-ink); }
-.rtacp .ui-tabbar { flex: none; padding: 0 24px; }
+.rtacp-tabrow { flex: none; display: flex; align-items: center; gap: 10px; padding-right: 24px; }
+.rtacp .ui-tabbar { flex: 1; min-width: 0; padding: 0 24px; }
+.rtacp-tools { flex: none; display: flex; align-items: center; gap: 10px; }
 .rtacp-body { flex: 1; min-height: 0; overflow: auto; }
 .rtacp-sheet { display: flex; flex-direction: column; gap: 12px; padding: 14px 24px 24px; min-height: 0; }
 .rtacp-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -1766,6 +1768,9 @@ select.testnet-cell option { color: var(--ink); font-weight: 400; }
 .rtacp-facts > div { display: grid; grid-template-columns: 92px 1fr; gap: 10px; font-size: var(--text-md); }
 .rtacp-facts dt { color: var(--muted); }
 .rtacp-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.rtacp-licenses { display: flex; flex-direction: column; gap: 8px; }
+.rtacp-licenses ul { margin: 0; padding-left: 18px; columns: 220px; column-gap: 28px; font-size: var(--text-md); }
+.rtacp-licenses li { break-inside: avoid; padding: 1px 0; }
 .rtacp-meter { display: inline-flex; align-items: center; gap: 8px; font-size: var(--text-sm); }
 .rtacp-meter-bar { width: 90px; height: 6px; border-radius: var(--radius-xs); background: var(--fill); overflow: hidden; }
 .rtacp-meter-bar > span { display: block; height: 100%; background: var(--accent); }
@@ -1786,11 +1791,42 @@ select.testnet-cell option { color: var(--ink); font-weight: 400; }
 .rtacp-sym:last-child { border-bottom: none; }
 .rtacp-sym:hover { background: var(--fill); }
 .rtacp-sym.on { cursor: default; color: var(--muted); }
-.rtacp-sym-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); }
-.rtacp-sym-add { width: 14px; text-align: center; color: var(--accent); }
+.rtacp-sym-name { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: var(--text-sm); line-height: 1.35; }
+.rtacp-sym-path { color: var(--muted); }
+.rtacp-sym.on .rtacp-sym-name { color: var(--muted); }
+.rtacp-sym-add { flex: none; width: 14px; text-align: center; color: var(--accent); }
+.rtacp-tree {
+  display: flex; flex-direction: column; padding: 4px; border: 1px solid var(--border-soft); border-radius: var(--radius-md);
+  max-height: calc(100vh - 220px); overflow: auto;
+}
+.rtacp-tree .tree-row { height: auto; min-height: 26px; padding-top: 3px; padding-bottom: 3px; white-space: normal; font-size: var(--text-sm); }
+.rtacp-tree-row > * { flex: none; }
+.rtacp-tree-row > .rtacp-tree-name { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.rtacp-tree-row > .testnet-spacer { flex: 1; }
+.rtacp-tree-row.on { cursor: default; color: var(--muted); }
+.rtacp-tree-count, .rtacp-tree-type { font-size: var(--text-xs); }
+.rtacp-tree-all { visibility: hidden; }
+.rtacp-tree-row:hover .rtacp-tree-all { visibility: visible; }
+.rtacp-tree-more { padding: 6px 10px; }
+.rtacp-fw-root { border: none; background: none; padding: 0; cursor: pointer; font-size: var(--text-sm); }
+.rtacp-fw-root:hover { color: var(--ink); text-decoration: underline; }
+.rtacp-fw-root-input { flex: 1; max-width: 420px; height: 26px; }
+.rtacp-releases {
+  display: flex; flex-direction: column; border: 1px solid var(--border-soft); border-radius: var(--radius-md); overflow: hidden;
+}
+.rtacp-release {
+  display: flex; align-items: center; gap: 10px; padding: 7px 12px; border: none; border-bottom: 1px solid var(--border-soft);
+  background: none; color: var(--ink); font: inherit; font-size: var(--text-sm); text-align: left; cursor: pointer;
+}
+.rtacp-release:last-child { border-bottom: none; }
+.rtacp-release:hover:not(:disabled) { background: var(--fill); }
+.rtacp-release.on, .rtacp-release.on:hover:not(:disabled) { background: var(--ink); color: var(--card); }
+.rtacp-release.on .dim { color: inherit; opacity: 0.7; }
+.rtacp-release-label { font-weight: 600; }
 .rtacp-watch { border-bottom: 1px solid var(--border-soft); padding: 6px 10px; }
 .rtacp-watch:last-child { border-bottom: none; }
 .rtacp-watch-main { display: flex; align-items: center; gap: 8px; min-height: 26px; }
+.rtacp-watch-main > :not(.rtacp-sym-name), .rtacp-sym > :not(.rtacp-sym-name) { flex: none; }
 .rtacp-watch-value { min-width: 70px; text-align: right; font-size: var(--text-sm); font-weight: 600; }
 .rtacp-watch-set { display: inline-flex; gap: 4px; align-items: center; }
 .rtacp-watch-input { width: 110px; height: 24px; }
@@ -1827,7 +1863,8 @@ select.testnet-cell option { color: var(--ink); font-weight: 400; }
 .rtacp-port.off .rtacp-port-name { color: var(--muted); font-weight: 500; }
 .rtacp-port-lock { font-size: var(--text-sm); }
 .rtacp-port-error { grid-column: 2 / -1; }
-.rtacp-firmware { display: flex; flex-direction: column; gap: 10px; }
+.rtacp-firmware { display: flex; flex-direction: column; gap: 10px; max-width: 720px; }
+.rtacp-fw-list td:first-child { white-space: nowrap; }
 .rtacp-firmware .drop-zone.as-button { width: 100%; margin: 0; }
 .rtacp-fw-list { min-width: 0; width: 100%; table-layout: fixed; }
 .rtacp-fw-list td { font-family: var(--font-mono); white-space: normal; overflow-wrap: anywhere; }

@@ -112,6 +112,9 @@ function rtacRoutes(rtac, upload) {
   router.post('/firmware-file', upload.single('file'), async (req, res) => {
     res.status(202).json(await rtac.firmware(req.body ?? {}, req.file ?? null));
   });
+  router.get('/firmware-releases', async (req, res) => {
+    res.json(await rtac.releases());
+  });
 
   router.get('/:device/overview', async (req, res) => {
     res.json(await rtac.overview(req.params.device));

@@ -4,12 +4,13 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { listReleases, modelFolder, parseFirmware, pickRelease, releasesFor } from '../lib/firmwareReleases.js';
 import { RtacApi, multipartFrame, problem, sseParser, symbolValues } from '../lib/rtacApi.js';
 import { JobRegistry } from '../services/jobs.js';
 import { RtacService, rtacFileName } from '../services/rtac.js';
@@ -258,7 +259,7 @@ function scriptedClient() {
       return 'c1';
     },
     commandLogs: async () => [...state.logs],
-    stageFirmware: async (_file, name) => calls.push(['stage', name]),
+    stageFirmware: async (file, name) => calls.push(['stage', name, file]),
     upgradeFirmware: async () => {
       calls.push(['upgrade']);
       state.down = true;
@@ -292,7 +293,9 @@ async function service(t) {
     { id: 'Pi', kind: 'other', networkIp: '', port: '24' },
   ];
   const reboots = [];
+  const settings = {};
   const testNetwork = {
+    settings: { get: async () => settings },
     devices: async () => bench,
     bridge: async (request) => {
       reboots.push(request);
@@ -362,7 +365,7 @@ async function service(t) {
       await new Promise((resolve) => setTimeout(resolve, 3));
     }
   };
-  return { svc, dir, jobs, clients, settle, acrtacCalls, refreshed, reboots, bench };
+  return { svc, dir, jobs, clients, settle, acrtacCalls, refreshed, reboots, bench, settings };
 }
 
 test('rtac service: overview keeps what answered, marks after an activate', async (t) => {
@@ -370,7 +373,11 @@ test('rtac service: overview keeps what answered, marks after an activate', asyn
   let o = await svc.overview('3555-1');
   assert.equal(o.id.FID.Raw, 'FID-A');
   assert.equal(o.system, null);
-  assert.match(o.errors.system, /HTTP 404/);
+  assert.equal(o.errors.system, undefined, 'an endpoint the RTAC lacks is no error');
+  clients.get('10.0.0.1').systemSettings = async () => { throw Object.assign(new Error('HTTP 405'), { status: 405 }); };
+  assert.deepEqual((await svc.overview('3555-1')).errors, {});
+  clients.get('10.0.0.1').systemSettings = async () => { throw Object.assign(new Error('HTTP 500'), { status: 500 }); };
+  assert.match((await svc.overview('3555-1')).errors.system, /HTTP 500/);
   assert.equal(o.mark, null);
   assert.equal(o.changed, false);
 
@@ -466,6 +473,77 @@ test('rtac service: firmware on several RTACs in turn; one that comes back uncha
   await assert.rejects(readFile(temp), /ENOENT/);
 
   await assert.rejects(svc.firmware({ devices: [] }), /at least one RTAC/);
+});
+
+test('firmware library: folder = model, names give the release, newest first', async (t) => {
+  assert.deepEqual(parseFirmware('SEL-3555-R156-V1-Z000174-D20260924.upg'), {
+    model: '3555', release: 'R156', version: 'V1', label: 'R156-V1', z: '000174', date: '2026-09-24',
+  });
+  assert.equal(parseFirmware('SEL-3532-N-R152-V4-Z000359-D20250814').model, '3532-N');
+  assert.equal(parseFirmware('SEL-3530-4-R151-V2-Z000201-D20250601.upg').model, '3530-4');
+  assert.equal(parseFirmware('notes.txt'), null);
+  assert.equal(modelFolder(['3530', '3530-4', '3532'], '3530-4'), '3530-4', 'its own folder over the shorter one');
+  assert.equal(modelFolder(['3530', '3532'], '3530-4'), '3530');
+  assert.equal(modelFolder(['3530', '3532'], '3532-N'), '3532');
+  assert.equal(modelFolder(['3530'], '3530X'), null);
+
+  const root = await mkdtemp(path.join(os.tmpdir(), 'releases-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const [dir, name] of [
+    ['3555', 'SEL-3555-R156-V1-Z000174-D20260924.upg'],
+    ['3555', 'SEL-3555-R156-V1-Z000170-D20260801.upg'],
+    ['3555', 'SEL-3555-R154-V2-Z000150-D20250410.upg'],
+    ['3555', 'readme.txt'],
+    ['3532', 'SEL-3532-N-R152-V4-Z000359-D20250814.upg'],
+    ['3530', 'SEL-3530-R151-V5-Z000201-D20250601.upg'],
+    ['3530-4', 'SEL-3530-4-R151-V2-Z000202-D20250602.upg'],
+  ]) {
+    await mkdir(path.join(root, dir), { recursive: true });
+    await writeFile(path.join(root, dir, name), 'UPG');
+  }
+  const list = await listReleases(root);
+  assert.deepEqual(list.filter((r) => r.model === '3555').map((r) => r.name), [
+    'SEL-3555-R156-V1-Z000174-D20260924.upg',
+    'SEL-3555-R156-V1-Z000170-D20260801.upg',
+    'SEL-3555-R154-V2-Z000150-D20250410.upg',
+  ]);
+  assert.deepEqual(list.find((r) => r.name.startsWith('SEL-3530-4')).model, '3530-4');
+  assert.equal(pickRelease(list, 'R156-V1', '3555').name, 'SEL-3555-R156-V1-Z000174-D20260924.upg', 'the newest build');
+  assert.equal(pickRelease(list, 'R152-V4', '3532-N').name, 'SEL-3532-N-R152-V4-Z000359-D20250814.upg');
+  assert.equal(pickRelease(list, 'R151-V2', '3530-4').model, '3530-4');
+  assert.equal(pickRelease(list, 'R151-V5', '3530-4'), null, 'a 3530 file never goes to a 3530-4');
+  assert.deepEqual(releasesFor(list, '3530').map((r) => r.label), ['R151-V5']);
+  await assert.rejects(listReleases(path.join(root, 'nope')), /ENOENT/);
+});
+
+test('rtac service: a library release sends each RTAC its own file; one with none stops the run before it starts', async (t) => {
+  const { svc, clients, settle, settings } = await service(t);
+  const root = await mkdtemp(path.join(os.tmpdir(), 'releases-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, '3555'));
+  await writeFile(path.join(root, '3555', 'SEL-3555-R156-V1-Z000174-D20260924.upg'), 'UPG');
+  settings.firmwareReleasesDir = root;
+
+  const listed = await svc.releases();
+  assert.equal(listed.root, root);
+  assert.equal(listed.error, null);
+  assert.deepEqual(listed.releases.map((r) => [r.model, r.label]), [['3555', 'R156-V1']]);
+  assert.equal(listed.releases[0].file, undefined, 'no paths sent to the page');
+
+  await svc.overview('3555-1');
+  clients.get('10.0.0.1').state.fid = 'SEL-3555-R154-V2-Z008003-D20250410';
+  const done = await settle((await svc.firmware({ devices: '3555-1', release: 'R156-V1' })).job);
+  assert.equal(done.status, 'done', done.error);
+  const stage = clients.get('10.0.0.1').calls.find((c) => c[0] === 'stage');
+  assert.deepEqual(stage, ['stage', 'SEL-3555-R156-V1-Z000174-D20260924.upg', path.join(root, '3555', 'SEL-3555-R156-V1-Z000174-D20260924.upg')]);
+
+  await svc.overview('3555-2');
+  clients.get('10.0.0.2').state.fid = 'SEL-3532-N-R150-V1-Z000100-D20240101';
+  clients.get('10.0.0.1').state.fid = 'SEL-3555-R154-V2-Z008003-D20250410';
+  await assert.rejects(svc.firmware({ devices: '3555-1,3555-2', release: 'R156-V1' }), /no R156-V1 in .* for 3555-2 \(3532-N\)/);
+
+  settings.firmwareReleasesDir = path.join(root, 'gone');
+  assert.match((await svc.releases()).error, /not found/);
 });
 
 test('rtac service: AcRTAC only touches files here — database upload exports then sends over the API; Read downloads then imports + opens', async (t) => {
