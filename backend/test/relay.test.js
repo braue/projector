@@ -28,11 +28,14 @@ test('sel ascii: output without echo or prompt; ID fields; model', () => {
  *  and MET; it echoes like the real thing. */
 async function standIn(password = 'OTTER') {
   const seen = [];
+  const saved = [];
   let sessions = 0;
   const server = net.createServer((socket) => {
     sessions += 1;
     let level = 0;
     let wantPassword = false;
+    let setting = null;
+    let pending = null;
     let line = '';
     const prompt = () => (level >= 2 ? '=>>' : level >= 1 ? '=>' : '=');
     socket.on('data', (chunk) => {
@@ -43,22 +46,54 @@ async function standIn(password = 'OTTER') {
         line = line.slice(at + 1);
         seen.push(typed);
         if (wantPassword) {
+          const want = wantPassword;
           wantPassword = false;
-          if (typed === password) level = 1;
+          if (want === 1 && typed === password) level = 1;
+          else if (want === 2 && typed === 'TAIL') level = 2;
           else socket.write('\r\nInvalid Password\r\n');
           socket.write(`\r\n${prompt()}`);
+          continue;
+        }
+        if (setting) {
+          // SET: one question per line, then "Save settings (Y,N)?"
+          if (setting === 'save') {
+            if (typed.toUpperCase() === 'Y') saved.push(pending);
+            setting = null;
+            socket.write(`${typed}\r\n${prompt()}`);
+          } else {
+            pending = typed || 'kept';
+            setting = 'save';
+            socket.write(`${typed}\r\nSave settings (Y,N)?`);
+          }
           continue;
         }
         socket.write(`${typed}\r\n`);
         const word = typed.trim().toUpperCase();
         if (word === 'ACC') {
-          wantPassword = true;
-          socket.write('Password: ?');
+          if (level >= 1) {
+            level = 1;
+            socket.write(prompt());
+          } else {
+            wantPassword = 1;
+            socket.write('Password: ?');
+          }
         } else if (word === '') socket.write(prompt());
+        else if (word === 'QUI') {
+          level = 0;
+          socket.write(prompt());
+        }
         else if (level < 1) socket.write(`Invalid Access Level\r\n${prompt()}`);
-        else if (word === 'LVL2') {
-          level = 2;
-          socket.write(`Level 2\r\n${prompt()}`);
+        else if (word.startsWith('2AC')) {
+          wantPassword = 2;
+          socket.write('Password: ?');
+        } else if (word === 'SET TID') {
+          if (level < 2) socket.write(`Invalid Access Level\r\n${prompt()}`);
+          else {
+            setting = 'line';
+            // the question arrives in pieces, "?" first
+            socket.write('TID := FEEDER 1\r\n?');
+            setTimeout(() => socket.write(' '), 30);
+          }
         } else if (word === 'ID') socket.write(`"FID=SEL-651R-2-R411","0B8E"\r\n"SERIALNO=1229055105","04D0"\r\n\r\n${prompt()}`);
         else if (word === 'MET') {
           // in two pieces, the prompt only in the second
@@ -72,6 +107,7 @@ async function standIn(password = 'OTTER') {
   return {
     port: server.address().port,
     seen,
+    saved,
     sessions: () => sessions,
     close: () => new Promise((resolve) => server.close(resolve)),
   };
@@ -106,7 +142,7 @@ test('sel ascii: a wrong password is said plainly', async () => {
   }
 });
 
-test('relay service: reads by name, stays at level 1, refuses non-relays', async () => {
+test('relay service: reads by name, refuses non-relays', async () => {
   const sent = [];
   const svc = new RelayService({
     testNetwork: {
@@ -122,6 +158,10 @@ test('relay service: reads by name, stays at level 1, refuses non-relays', async
         if (cmd === 'ID') return '"FID=SEL-651R-2-R411","0B8E"\n"PARTNO=0651R2","05F2"';
         return `${cmd} text`;
       },
+      async type(cmd) {
+        sent.push(cmd);
+        return { text: `${cmd} text`, prompt: '=>', asking: null };
+      },
     }),
   });
   const overview = await svc.overview('651');
@@ -131,14 +171,12 @@ test('relay service: reads by name, stays at level 1, refuses non-relays', async
   assert.equal((await svc.read('651', 'met')).text, 'MET text');
   await assert.rejects(svc.read('651', 'set'), /read one of/);
   assert.equal((await svc.command('651', ' SHO 1 ')).text, 'SHO 1 text');
-  await assert.rejects(svc.command('651', '2AC'), /access level 1/);
-  // relays read three letters: 2ACCESS is 2AC
-  await assert.rejects(svc.command('651', '2ACCESS'), /access level 1/);
-  await assert.rejects(svc.command('651', 'bacc'), /access level 1/);
+  await assert.rejects(svc.command('651', '  '), /type a command/);
+  assert.equal((await svc.command('651', '', true)).text, ' text');
   await assert.rejects(svc.overview('R'), /not a relay/);
   const row = await svc.scanRow({ id: '651', kind: 'relay', networkIp: '10.0.0.5' });
   assert.deepEqual([row.model, row.error], ['SEL-651R', null]);
-  assert.deepEqual(sent, ['ID', 'STA', 'MET', 'SHO 1', 'ID']);
+  assert.deepEqual(sent, ['ID', 'STA', 'MET', 'SHO 1', '', 'ID']);
 });
 
 test('sel ascii: settings rows by section, several to a line, header skipped', () => {
@@ -191,14 +229,65 @@ test('relay service: settings classes, summary kept, ports found', async () => {
   }
 });
 
-test('sel ascii: a command that leaves level 1 ends the session', async () => {
+test('sel ascii: reads still run at level 2; one that drops to level 0 ends the session', async () => {
   const relay = await standIn();
   const client = new SelAscii('127.0.0.1', { port: relay.port });
   try {
-    await assert.rejects(client.command('LVL2'), /"=>>" prompt; session closed/);
+    await client.type('2AC');
+    assert.equal((await client.type('TAIL', { answer: true })).prompt, '=>>');
+    assert.match(await client.command('ID'), /FID=SEL-651R/);
+    assert.equal(relay.sessions(), 1);
+    await assert.rejects(client.command('QUI'), /"=" prompt; session closed/);
     // the next command logs in again, at level 1
     assert.match(await client.command('ID'), /FID=SEL-651R/);
     assert.equal(relay.sessions(), 2);
+  } finally {
+    client.close();
+    await relay.close();
+  }
+});
+
+test('sel ascii: the command line raises the level and answers the relay', async () => {
+  const relay = await standIn();
+  const client = new SelAscii('127.0.0.1', { port: relay.port });
+  try {
+    assert.deepEqual(await client.type('SET TID'), { text: 'Invalid Access Level', prompt: '=>', asking: null });
+    await assert.rejects(client.type('TAIL', { answer: true }), /no longer asking/);
+    const asked = await client.type('2ACCESS');
+    assert.equal(asked.asking, 'password');
+    assert.match(asked.text, /Password: \?/);
+    assert.equal(client.asking, 'password');
+    assert.deepEqual(await client.type('TAIL', { answer: true }), { text: '', prompt: '=>>', asking: null });
+    // SET asks per line, then to save
+    const line = await client.type('SET TID');
+    assert.equal(line.asking, 'text');
+    assert.match(line.text, /TID := FEEDER 1/);
+    assert.equal((await client.type('FEEDER 2', { answer: true })).asking, 'text');
+    assert.deepEqual(await client.type('Y', { answer: true }), { text: '', prompt: '=>>', asking: null });
+    assert.deepEqual(relay.saved, ['FEEDER 2']);
+    assert.equal((await client.type('ACC')).prompt, '=>');
+  } finally {
+    client.close();
+    await relay.close();
+  }
+});
+
+test('sel ascii: a read during an open question hangs up instead of answering it', async () => {
+  const relay = await standIn();
+  const client = new SelAscii('127.0.0.1', { port: relay.port });
+  try {
+    await client.type('2AC');
+    await client.type('TAIL', { answer: true });
+    assert.equal((await client.type('SET TID')).asking, 'text');
+    assert.match(await client.command('ID'), /FID=SEL-651R/);
+    assert.equal(relay.sessions(), 2);
+    // a command typed (not answered) at an open question also hangs up first
+    await client.type('2AC');
+    assert.equal(client.asking, 'password');
+    assert.equal((await client.type('ID')).asking, null);
+    assert.equal(relay.sessions(), 3);
+    assert.deepEqual(relay.saved, []);
+    assert.equal(client.asking, null);
   } finally {
     client.close();
     await relay.close();

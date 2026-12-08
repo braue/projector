@@ -1,11 +1,15 @@
 // One SEL relay's ASCII command line over Telnet, for the Test pane: log in
-// at access level 1 (ACC) and run read-only commands — ID, STA, MET, TAR,
-// HIS, SER, CEV — returning each one's output without its echo or prompt.
+// at access level 1 (ACC) and run commands — ID, STA, MET, TAR, HIS, SER,
+// CEV, SHO — returning each one's output without its echo or prompt.
 //
 // One session per relay, opened on first use and closed after a quiet
-// minute; commands queue on it (relays allow few Telnet sessions). The
-// session never goes above level 1, so nothing sent from here can change
-// settings or operate anything that needs level 2 / B.
+// minute (ten while above level 1 or mid-question); commands queue on it
+// (relays allow few Telnet sessions). The panel's reads only ever log in to
+// level 1. The Command tab (`type`) is a terminal: 2AC / BAC / PAC raise the
+// level, and the relay's questions (a password, a SET line, "(Y/N)?") are
+// handed back to be answered by the next line typed. A read arriving while a
+// question is open drops the connection instead of answering it, so nothing
+// half-entered is saved.
 //
 // Prompts: "=" at level 0, "=>" at 1, "=>>" at 2, "==>" for CAL. The ACC
 // password prompt is "Password: ?". SEL's factory level-1 password is OTTER.
@@ -18,10 +22,19 @@ const DEFAULT_PASSWORD = 'OTTER';
 const CONNECT_TIMEOUT_MS = 8000;
 const COMMAND_TIMEOUT_MS = 20_000;
 const IDLE_CLOSE_MS = 60_000;
+const RAISED_IDLE_CLOSE_MS = 10 * 60_000;
 const PROMPT = /(?:^|[\r\n])(==>|=>>|=>|=)[ \t]*$/;
 const PASSWORD_PROMPT = /password:\s*\??\s*$/i;
+// A question waiting for an answer: "Password: ?", "Save settings (Y,N)?",
+// a SET line's "? ". Taken as one only once the relay has gone quiet.
+const ASKING = /\?[ \t]*$/;
+const QUIET_MS = 400;
+const LEVELS = { '=': 0, '=>': 1, '=>>': 2, '==>': 2 };
 
 class SelAsciiError extends Error {}
+
+/** An error that leaves the session as it was (not closed). */
+const keepSession = (err) => Object.assign(err, { keepSession: true });
 
 /** The output of one command as the relay sent it: the echoed command line
  *  and the closing prompt removed, line ends normalized, blank edges trimmed. */
@@ -29,8 +42,9 @@ function commandOutput(raw, command) {
   let text = raw.replace(/\r\n?/g, '\n');
   text = text.replace(PROMPT, '');
   const lines = text.split('\n');
-  // The relay echoes what was typed (possibly after a stray prompt).
-  const echo = lines.findIndex((line) => line.replace(/^=*>*/, '').trim().toUpperCase() === command.trim().toUpperCase());
+  // The relay echoes what was typed (possibly after a stray prompt), but
+  // not a password (`command` null).
+  const echo = command === null ? -1 : lines.findIndex((line) => line.replace(/^=*>*/, '').trim().toUpperCase() === command.trim().toUpperCase());
   if (echo >= 0 && echo < 3) lines.splice(0, echo + 1);
   while (lines.length && !lines[0].trim()) lines.shift();
   while (lines.length && !lines.at(-1).trim()) lines.pop();
@@ -79,6 +93,8 @@ class SelAscii {
   #queue = Promise.resolve();
   #idle = null;
   #level = null;
+  #prompt = null;
+  #asking = null;
 
   constructor(host, { port = 23, password = DEFAULT_PASSWORD, timeoutMs = COMMAND_TIMEOUT_MS } = {}) {
     this.host = host;
@@ -87,30 +103,43 @@ class SelAscii {
     this.timeoutMs = timeoutMs;
   }
 
-  /** Run `command` at level 1; resolves to its output. Queued. */
+  /** The open question's kind ('password' | 'text'), or null. */
+  get asking() {
+    return this.#asking;
+  }
+
+  /** Run `command` at level 1 or above; resolves to its output. Queued. */
   command(command, { timeoutMs = this.timeoutMs } = {}) {
-    const run = this.#queue.then(async () => {
-      clearTimeout(this.#idle);
-      try {
-        await this.#ready();
-        const raw = await this.#send(`${command}\r`, PROMPT, timeoutMs);
-        // Anything but the level 1 prompt after it means the command changed
-        // the level: drop the session rather than run on above level 1.
-        const level = PROMPT.exec(raw)?.[1];
-        if (level !== '=>') {
-          throw new SelAsciiError(`${this.host}: ${command} left the relay at the "${level}" prompt; session closed`);
-        }
-        return commandOutput(raw, command);
-      } catch (err) {
-        this.close();
-        throw err;
-      } finally {
-        this.#idle = setTimeout(() => this.close(), IDLE_CLOSE_MS);
-        this.#idle.unref?.();
+    return this.#enqueue(async () => {
+      await this.#ready();
+      const raw = await this.#send(`${command}\r`, PROMPT, timeoutMs);
+      this.#prompted(raw);
+      if (this.#level < 1) {
+        throw new SelAsciiError(`${this.host}: ${command} left the relay at the "${this.#prompt}" prompt; session closed`);
       }
+      return commandOutput(raw, command);
     });
-    this.#queue = run.catch(() => {});
-    return run;
+  }
+
+  /** The Command tab: send one line — a command, or with `answer` the
+   *  answer to the open question — and resolve to {text, prompt, asking}.
+   *  `prompt` is the relay's prompt after it ("=>", "=>>", ...); `asking` is
+   *  set instead when the relay asked something back. A command typed while
+   *  a question is open hangs up first, so it never goes in as the answer. */
+  type(line, { answer = false, timeoutMs = this.timeoutMs } = {}) {
+    return this.#enqueue(async () => {
+      if (answer && !this.#asking) {
+        throw keepSession(new SelAsciiError(`${this.host}: the relay is no longer asking (the session was closed); type the command again`));
+      }
+      const answering = answer ? this.#asking : null;
+      if (!answering) await this.#ready();
+      this.#asking = null;
+      const raw = await this.#send(`${line}\r`, PROMPT, timeoutMs, ASKING);
+      if (PROMPT.test(raw)) this.#prompted(raw);
+      else this.#asking = PASSWORD_PROMPT.test(raw) ? 'password' : 'text';
+      const text = commandOutput(raw, answering === 'password' ? null : line);
+      return { text, prompt: this.#prompt, asking: this.#asking };
+    });
   }
 
   close() {
@@ -118,6 +147,8 @@ class SelAscii {
     this.#socket?.destroy();
     this.#socket = null;
     this.#level = null;
+    this.#prompt = null;
+    this.#asking = null;
     this.#buffer = '';
     if (this.#waiter) {
       const { reject } = this.#waiter;
@@ -126,23 +157,47 @@ class SelAscii {
     }
   }
 
+  #enqueue(work) {
+    const run = this.#queue.then(async () => {
+      clearTimeout(this.#idle);
+      try {
+        return await work();
+      } catch (err) {
+        if (!err.keepSession) this.close();
+        throw err;
+      } finally {
+        const raised = this.#asking || this.#level >= 2;
+        this.#idle = setTimeout(() => this.close(), raised ? RAISED_IDLE_CLOSE_MS : IDLE_CLOSE_MS);
+        this.#idle.unref?.();
+      }
+    });
+    this.#queue = run.catch(() => {});
+    return run;
+  }
+
+  /** Note the prompt `raw` ends on. */
+  #prompted(raw) {
+    this.#prompt = PROMPT.exec(raw)?.[1] ?? null;
+    this.#level = LEVELS[this.#prompt] ?? 0;
+  }
+
   async #ready() {
+    // A question the Command tab left open: hang up rather than answer it.
+    if (this.#socket && this.#asking) this.close();
     if (this.#socket && this.#level >= 1) return;
-    await this.#connect();
-    const prompt = await this.#send('\r', PROMPT, CONNECT_TIMEOUT_MS);
-    if (/=>/.test(PROMPT.exec(prompt)?.[1] ?? '')) {
-      this.#level = 1;
-      return;
+    if (!this.#socket) {
+      await this.#connect();
+      this.#prompted(await this.#send('\r', PROMPT, CONNECT_TIMEOUT_MS));
+      if (this.#level >= 1) return;
     }
     const asked = await this.#send('ACC\r', new RegExp(`${PASSWORD_PROMPT.source}|${PROMPT.source}`, 'i'), CONNECT_TIMEOUT_MS);
     let after = asked;
     if (PASSWORD_PROMPT.test(asked)) after = await this.#send(`${this.password}\r`, PROMPT, CONNECT_TIMEOUT_MS);
-    const level = PROMPT.exec(after)?.[1] ?? '';
-    if (!level.includes('>')) {
+    this.#prompted(after);
+    if (this.#level < 1) {
       throw new SelAsciiError(`${this.host}: the relay refused the level 1 password`
         + (this.password === DEFAULT_PASSWORD ? ' (factory default OTTER)' : ''));
     }
-    this.#level = 1;
   }
 
   #connect() {
@@ -174,8 +229,9 @@ class SelAscii {
   }
 
   /** Write `text`, then resolve with everything received until `until`
-   *  matches the end of it. */
-  #send(text, until, timeoutMs) {
+   *  matches the end of it — or, given `ask`, until `ask` matches and the
+   *  relay has gone quiet. */
+  #send(text, until, timeoutMs, ask = null) {
     return new Promise((resolve, reject) => {
       if (!this.#socket) {
         reject(new SelAsciiError(`${this.host}: not connected`));
@@ -183,17 +239,21 @@ class SelAscii {
       }
       this.#buffer = '';
       const timer = setTimeout(() => {
+        clearTimeout(this.#waiter?.quiet);
         this.#waiter = null;
         reject(new SelAsciiError(`${this.host}: no answer to ${JSON.stringify(text.trim() || 'Enter')}`));
       }, timeoutMs);
       this.#waiter = {
         until,
+        ask,
+        quiet: null,
         resolve: (value) => {
           clearTimeout(timer);
           resolve(value);
         },
         reject: (err) => {
           clearTimeout(timer);
+          clearTimeout(this.#waiter?.quiet);
           reject(err);
         },
       };
@@ -203,11 +263,17 @@ class SelAscii {
 
   #check() {
     const waiter = this.#waiter;
-    if (!waiter || !waiter.until.test(this.#buffer)) return;
-    this.#waiter = null;
-    const text = this.#buffer;
-    this.#buffer = '';
-    waiter.resolve(text);
+    if (!waiter) return;
+    clearTimeout(waiter.quiet);
+    const finish = () => {
+      if (this.#waiter !== waiter) return;
+      this.#waiter = null;
+      const text = this.#buffer;
+      this.#buffer = '';
+      waiter.resolve(text);
+    };
+    if (waiter.until.test(this.#buffer)) finish();
+    else if (waiter.ask?.test(this.#buffer)) waiter.quiet = setTimeout(finish, QUIET_MS);
   }
 }
 

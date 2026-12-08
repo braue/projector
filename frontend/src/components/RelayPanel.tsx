@@ -1,6 +1,7 @@
 // One bench relay, opened from its card: a panel over the Test pane, read
-// over Telnet at access level 1 (backend services/relay.js). The relay's own
-// text is shown as it prints it — models lay their reports out differently.
+// over Telnet (backend services/relay.js). Reads log in at level 1; the
+// Command tab can go higher. The relay's own text is shown as it prints it —
+// models lay their reports out differently.
 //
 //   Overview   ID (model, firmware, part number, serial), a summary of the
 //              settings (IDs, active group, ratios, Ethernet ports), and STA
@@ -10,7 +11,8 @@
 //   Events     HIS; any event's CEV report saved as a row that drags onto
 //              a tree folder
 //   SER        the sequential events record
-//   Command    any command, at level 1
+//   Command    a terminal: any command (2AC / BAC raise the level), answers
+//              to the relay's questions, a password masked
 
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -85,7 +87,9 @@ export function RelayPanel({
           {state?.error && <span className="rtacp-proj bad">Unreachable</span>}
         </div>
       </header>
-      <TabBar tabs={SHEETS} activeKey={sheet} onSelect={(k) => setSheet(k as Sheet)} />
+      <div className="rtacp-tabrow">
+        <TabBar tabs={SHEETS} activeKey={sheet} onSelect={(k) => setSheet(k as Sheet)} />
+      </div>
       <div className="rtacp-body">
         {sheet === 'overview' && <OverviewSheet device={device} />}
         {sheet === 'settings' && <SettingsSheet device={device} />}
@@ -362,10 +366,13 @@ function EventsSheet({ device }: { device: BenchDevice }) {
 
 function CommandSheet({ device }: { device: BenchDevice }) {
   const [line, setLine] = useState('')
-  const [log, setLog] = useState<{ command: string; text: string; failed?: boolean }[]>([])
+  const [log, setLog] = useState<{ typed: string; text: string; failed?: boolean }[]>([])
   const [history, setHistory] = useState<string[]>([])
   const [back, setBack] = useState(-1)
   const [busy, setBusy] = useState(false)
+  const [prompt, setPrompt] = useState('=>')
+  const [asking, setAsking] = useState<'password' | 'text' | null>(null)
+  const input = useRef<HTMLInputElement>(null)
   const end = useRef<HTMLDivElement>(null)
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'end' })
@@ -373,18 +380,27 @@ function CommandSheet({ device }: { device: BenchDevice }) {
 
   const send = async () => {
     const command = line.trim()
-    if (!command || busy) return
+    if ((!command && !asking) || busy) return
+    const answering = asking
     setBusy(true)
     setLine('')
     setBack(-1)
-    setHistory((h) => [command, ...h.filter((x) => x !== command)].slice(0, 50))
+    if (!answering) setHistory((h) => [command, ...h.filter((x) => x !== command)].slice(0, 50))
+    // An answer is shown after the question; a password never.
+    const typed = answering === 'password' ? '' : answering ? command : `${prompt}${command}`
     try {
-      const r = await relayCommand(device.id, command)
-      setLog((l) => [...l, { command, text: r.text }])
+      const r = await relayCommand(device.id, command, Boolean(answering))
+      setLog((l) => [...l, { typed, text: r.text }])
+      setAsking(r.asking)
+      if (r.prompt) setPrompt(r.prompt)
     } catch (err) {
-      setLog((l) => [...l, { command, text: errorMessage(err), failed: true }])
+      setLog((l) => [...l, { typed, text: errorMessage(err), failed: true }])
+      // A failure ends the question; a closed session logs in again at level 1.
+      setAsking(null)
+      setPrompt('=>')
     } finally {
       setBusy(false)
+      input.current?.focus()
     }
   }
 
@@ -393,17 +409,20 @@ function CommandSheet({ device }: { device: BenchDevice }) {
       <div className="relayp-transcript mono">
         {log.map((entry, i) => (
           <div key={i}>
-            <div className="relayp-typed">=&gt;{entry.command}</div>
-            <pre className={entry.failed ? 'relayp-out bad' : 'relayp-out'}>{entry.text}</pre>
+            {entry.typed && <div className="relayp-typed">{entry.typed}</div>}
+            {entry.text && <pre className={entry.failed ? 'relayp-out bad' : 'relayp-out'}>{entry.text}</pre>}
           </div>
         ))}
         <div ref={end} />
       </div>
       <div className="rtacp-bar">
-        <TextInput className="ui-input mono rtacp-search" value={line} spellCheck={false} autoFocus
+        <span className="mono relayp-prompt">{asking ? '?' : prompt}</span>
+        <TextInput ref={input} className="ui-input mono rtacp-search" value={line} spellCheck={false} autoFocus
+          type={asking === 'password' ? 'password' : 'text'} autoComplete="off"
           onChange={(e) => setLine(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') send()
+            if (asking) return
             if (e.key === 'ArrowUp' && history.length) {
               e.preventDefault()
               const next = Math.min(back + 1, history.length - 1)
@@ -417,7 +436,7 @@ function CommandSheet({ device }: { device: BenchDevice }) {
               setLine(next < 0 ? '' : history[next])
             }
           }} />
-        <Button disabled={busy || !line.trim()} onClick={send}>{busy ? <Spinner /> : 'Send'}</Button>
+        <Button disabled={busy || (!line.trim() && !asking)} onClick={send}>{busy ? <Spinner /> : 'Send'}</Button>
       </div>
     </div>
   )

@@ -174,7 +174,9 @@ class SelWeb:
 
 INTERFACE_FORM = "ethernet_interface.sel"
 INTERFACE_SAVE = "ethernet_settings_save.sel"
-_TITLE_RE = re.compile(r"Interface\s+(\S+)\s+Settings")
+# A port name starts with a letter or digit: an interface_id the RTAC
+# doesn't have still gets a page, titled with a bare placeholder ("%").
+_TITLE_RE = re.compile(r"Interface\s+([A-Za-z0-9][\w.-]*)\s+Settings")
 _TEMP_IP_RE = re.compile(
     r'var\s+tempIP\s*=\s*"([^"]*)"[^<]*?getElementById\("(ipv4_address1|ipv6_address)"\)', re.S)
 

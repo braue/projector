@@ -220,6 +220,11 @@ function fakeRtac(host) {
   tags.set('DAC.Manager.StatusText', { type: 'STRING', value: 'Normal' });
   tags.set('SystemTags.FID', { type: 'STRING', value: '' });
   tags.set('SystemTags.CPU_Usage', { type: 'REAL', value: 12.5 });
+  // Structured (IEC 61850-style) tags come back as objects; a long string.
+  const quality = () => ({ validity: 'good', detailQual: { overflow: false, outOfRange: false, badReference: false, oscillatory: false, failure: false, oldData: false, inconsistent: false, inaccurate: false }, source: 'process', test: false, operatorBlocked: false });
+  tags.set('SEL_651R_R1.STATUS.BKR_SPS', { type: 'SPS', value: { stVal: true, q: quality(), t: { value: '2026-12-07T14:02:11.482Z', leapSecondsKnown: true, clockFailure: false, clockNotSynchronized: false, timeAccuracy: 10 } } });
+  tags.set('SEL_651R_R1.ANALOGS.IA_MV', { type: 'MV', value: { instMag: { f: 181.4 }, mag: { f: 181.2 }, q: { ...quality(), validity: 'questionable' }, t: { value: '2026-12-07T14:02:11.482Z' } } });
+  tags.set('DAC.Manager.LastEventDescription', { type: 'STRING', value: 'Fault isolated between R932 and R87954; restoration offered from Alexandria at 7.40 A margin; awaiting operator acknowledge' });
   const files = new Set([`${project()}.exp`, 'Default.exp']);
   const commands = new Map();
   const groups = new Map();

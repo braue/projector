@@ -413,6 +413,12 @@ class TestNetwork(unittest.TestCase):
         with self.assertRaisesRegex(sel_web.SelWebError, "no Eth_09"):
             set_ip({"networkIp": "10.42.44.34", "name": "Eth_09", "ip": "172.21.0.9/24"})
 
+    def test_missing_interface_placeholder_is_not_a_port(self):
+        # An interface_id the RTAC lacks still answers, titled "Interface % Settings".
+        page = sel_web.InterfacePage('<span id="device_name">Interface % Settings</span>')
+        self.assertIsNone(page.name)
+        self.assertEqual(sel_web.InterfacePage('<span>Interface Eth_F Settings</span>').name, "Eth_F")
+
     def test_odd_current_project_costs_only_its_row(self):
         self.devices["10.42.44.34"].current = "Eunice_13KV_REM"
         self.devices["10.42.44.35"].current = ["?"]

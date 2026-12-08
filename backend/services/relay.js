@@ -5,7 +5,8 @@
 //               scan shows on the relay's card
 //   overview    ID + STA (self-tests)
 //   read        one of MET, TAR, HIS, SER, STA as the relay prints it
-//   command     anything typed into the panel's command line (still level 1)
+//   command     a line typed into the panel's command line: any command,
+//               2AC / BAC included, or the answer to the relay's question
 //   event       CEV n saved into a tool run, as a row that drags onto a
 //               tree folder (a job)
 //   settings    one settings class (SHO, SHO G, SHO 1, SHO P 5, ...) parsed
@@ -15,7 +16,8 @@
 //               port's address — read from GRO, SHO and SHO P n, and kept in
 //               <dataDir>/test-network/relay-settings.json by bench id
 //
-// The level 1 password is the bench row's, or SEL's factory OTTER.
+// The level 1 password is the bench row's, or SEL's factory OTTER. Higher
+// levels' passwords are typed into the command line when the relay asks.
 
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -131,16 +133,17 @@ class RelayService {
     return { device: device.id, command, text, at: new Date().toISOString() };
   }
 
-  async command(rawId, raw) {
+  /** `answer`: the line answers the relay's open question (the panel says
+   *  so, so a stale panel can't send a command as a password, or back). */
+  async command(rawId, raw, answer = false) {
     const command = String(raw ?? '').replace(/[\r\n]/g, '').trim();
-    if (!command) throw httpError(400, 'type a command');
     if (command.length > COMMAND_MAX) throw httpError(400, 'that command is too long');
-    // The session stays at level 1: no raising it from here.
-    // SEL relays read only a command's first three letters: 2ACCESS is 2AC.
-    if (/^(2AC|BAC|PAC|CAL|AAC|OAC)/i.test(command)) throw httpError(400, 'the panel stays at access level 1');
+    // A blank line answers a question (SET keeps the value shown).
+    if (!command && !answer) throw httpError(400, 'type a command');
     const device = await this.#device(rawId);
-    const text = await RelayService.#relay(() => this.#session(device).command(command));
-    return { device: device.id, command, text };
+    const client = this.#session(device);
+    const reply = await RelayService.#relay(() => client.type(command, { answer: Boolean(answer) }));
+    return { device: device.id, command, ...reply };
   }
 
   /** One settings class as rows. `cls`: '' (the active group), G, 1-6,

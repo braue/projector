@@ -874,8 +874,15 @@ export function readRelay(device: string, what: RelayRead): Promise<{ command: s
   return get(`${relayBase(device)}/read/${what}`)
 }
 
-export function relayCommand(device: string, command: string): Promise<{ command: string; text: string }> {
-  return send(`${relayBase(device)}/command`, 'POST', { command })
+/** One line typed at a relay: its output and the prompt after it, or
+ *  `asking` when the relay asked something back (the next line answers). */
+export function relayCommand(device: string, command: string, answer = false): Promise<{
+  command: string
+  text: string
+  prompt: string | null
+  asking: 'password' | 'text' | null
+}> {
+  return send(`${relayBase(device)}/command`, 'POST', { command, answer })
 }
 
 /** Save event `event`'s CEV report; the job's result drags onto a tree folder. */

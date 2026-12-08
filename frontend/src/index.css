@@ -1594,6 +1594,7 @@ th.hours-budget, td.hours-budget { width: 92px; }
 .relayp-line-text { min-height: 22px; line-height: 22px; white-space: pre; grid-column: 1; }
 .relayp-command { flex: 1; min-height: 0; }
 .relayp-transcript { flex: 1; min-height: 160px; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.relayp-prompt { font-size: var(--text-md); font-weight: 600; min-width: 3ch; }
 .relayp-typed { font-size: var(--text-sm); font-weight: 600; padding: 0 2px 2px; }
 
 .testnet-body {
@@ -1825,11 +1826,21 @@ select.testnet-cell option { color: var(--ink); font-weight: 400; }
 .rtacp-release-label { font-weight: 600; }
 .rtacp-watch { border-bottom: 1px solid var(--border-soft); padding: 6px 10px; }
 .rtacp-watch:last-child { border-bottom: none; }
-.rtacp-watch-main { display: flex; align-items: center; gap: 8px; min-height: 26px; }
-.rtacp-watch-main > :not(.rtacp-sym-name), .rtacp-sym > :not(.rtacp-sym-name) { flex: none; }
-.rtacp-watch-value { min-width: 70px; text-align: right; font-size: var(--text-sm); font-weight: 600; }
-.rtacp-watch-set { display: inline-flex; gap: 4px; align-items: center; }
-.rtacp-watch-input { width: 110px; height: 24px; }
+.rtacp-watch-main {
+  display: grid; grid-template-columns: 8px minmax(0, 1fr) auto fit-content(45%) 72px 18px;
+  align-items: center; gap: 8px; min-height: 26px;
+}
+.rtacp-sym > :not(.rtacp-sym-name) { flex: none; }
+.rtacp-watch-value {
+  text-align: right; font-size: var(--text-sm); font-weight: 600; overflow-wrap: anywhere; white-space: pre-wrap;
+}
+.rtacp-watch-value.long { text-align: left; font-weight: 500; }
+.rtacp-watch-set { display: inline-flex; gap: 4px; align-items: center; justify-content: flex-end; }
+.rtacp-watch-input { flex: 1; max-width: 360px; height: 28px; }
+.rtacp-value-tree { margin: 6px 0 2px 16px; max-height: none; }
+.rtacp-value-leaf { cursor: default; }
+.rtacp-tree-row > .rtacp-value-text { flex: 0 1 auto; min-width: 0; text-align: right; overflow-wrap: anywhere; }
+.rtacp-value-leaf.head .rtacp-value-text { font-weight: 600; }
 .rtacp-mini {
   border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); color: var(--ink);
   font: inherit; font-size: var(--text-xs); padding: 2px 7px; cursor: pointer;

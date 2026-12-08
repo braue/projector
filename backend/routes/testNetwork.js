@@ -185,7 +185,7 @@ function relayRoutes(relay) {
     res.json(await relay.read(req.params.device, req.params.what));
   });
   router.post('/:device/command', async (req, res) => {
-    res.json(await relay.command(req.params.device, req.body?.command));
+    res.json(await relay.command(req.params.device, req.body?.command, req.body?.answer === true));
   });
   router.get('/:device/settings', async (req, res) => {
     res.json(await relay.settings(req.params.device, req.query.class ?? ''));

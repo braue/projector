@@ -458,12 +458,33 @@ function dotFor(status?: string) {
 
 // --- tags --------------------------------------------------------------------------
 
-function showValue(value: TagValue | undefined): string {
+function showValue(value: unknown): string {
   if (value === undefined) return '…'
   if (value === null) return '—'
   if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
   if (typeof value === 'object') return JSON.stringify(value)
   return String(value)
+}
+
+type Field = { path: string; value: unknown }
+
+/** A structured tag's value (an IEC 61850 SPS, MV, ...) as its leaf
+ *  fields: "q.validity", "t.value", "instMag.f". */
+function fieldsOf(value: unknown, prefix = ''): Field[] {
+  if (value === null || typeof value !== 'object') return [{ path: prefix, value }]
+  const entries = Array.isArray(value) ? value.map((v, i) => [`[${i}]`, v] as const) : Object.entries(value)
+  if (!entries.length) return [{ path: prefix, value: Array.isArray(value) ? '[]' : '{}' }]
+  return entries.flatMap(([key, v]) => fieldsOf(v, prefix ? (key.startsWith('[') ? `${prefix}${key}` : `${prefix}.${key}`) : key))
+}
+
+// The field that stands for a structured tag's value, in this order.
+const HEADLINES = [/^stVal$/, /^general$/, /^(instMag|mag)\.(f|i)$/, /^(instCVal|cVal)\.mag\.(f|i)$/, /^actVal$/, /^ctlVal$/, /^setVal$/, /^[Vv]alue$/]
+const headlineOf = (fields: Field[]) => {
+  for (const re of HEADLINES) {
+    const hit = fields.find((f) => re.test(f.path))
+    if (hit) return hit
+  }
+  return null
 }
 
 /** A tag's full name, wrapping after its dots and underscores rather than
@@ -735,6 +756,54 @@ function TagsSheet({ device, project }: { device: BenchDevice; project: string |
   )
 }
 
+/** A structured tag's value as a tree like the tag list: one row per
+ *  field, nested parts as folders. The first level starts open. */
+function ValueTree({ value, head }: { value: unknown; head: string | null }) {
+  const [opened, setOpened] = useState<Set<string>>(new Set())
+  const toggle = (path: string) => setOpened((now) => {
+    const next = new Set(now)
+    if (!next.delete(path)) next.add(path)
+    return next
+  })
+  const rows: React.ReactNode[] = []
+  const walk = (node: unknown, prefix: string, depth: number) => {
+    const entries = Array.isArray(node) ? node.map((v, i) => [`[${i}]`, v] as const) : Object.entries(node as object)
+    for (const entry of entries) {
+      let [key, v] = entry as readonly [string, unknown]
+      // A group of one field shows as one row: "instMag.f".
+      while (v !== null && typeof v === 'object' && Object.keys(v).length === 1) {
+        const [k, inner] = Object.entries(v)[0]
+        key = Array.isArray(v) ? `${key}[${k}]` : `${key}.${k}`
+        v = inner
+      }
+      const path = prefix ? (key.startsWith('[') ? `${prefix}${key}` : `${prefix}.${key}`) : key
+      if (v !== null && typeof v === 'object' && Object.keys(v).length) {
+        const isOpen = opened.has(path)
+        rows.push(
+          <div key={path} className="tree-row rtacp-tree-row" style={treeIndent(depth)} title={path} onClick={() => toggle(path)}>
+            <span className="tree-caret">{isOpen ? '▾' : '▸'}</span>
+            <span className="rtacp-tree-name mono">{key}</span>
+            <span className="dim rtacp-tree-count">{fieldsOf(v).length}</span>
+          </div>,
+        )
+        if (isOpen) walk(v, path, depth + 1)
+      } else {
+        rows.push(
+          <div key={path} className={'tree-row rtacp-tree-row leaf rtacp-value-leaf' + (path === head ? ' head' : '')}
+            style={treeIndent(depth)} title={path}>
+            <span className="tree-caret" />
+            <span className="rtacp-tree-name mono">{key}</span>
+            <span className="testnet-spacer" />
+            <span className="rtacp-value-text mono">{showValue(v)}</span>
+          </div>,
+        )
+      }
+    }
+  }
+  walk(value, '', 0)
+  return <div className="rtacp-tree rtacp-value-tree">{rows}</div>
+}
+
 function WatchRow({
   device,
   name,
@@ -754,10 +823,15 @@ function WatchRow({
   const [draft, setDraft] = useState('')
   const [pending, setPending] = useState<string | number | boolean | null>(null)
   const write = useAction()
-  const bool = typeof value === 'boolean' || /^bool/i.test(type ?? '')
+  const [open, setOpen] = useState(false)
+  const structured = value !== null && typeof value === 'object'
+  const fields = useMemo(() => (structured ? fieldsOf(value) : []), [structured, value])
+  const head = structured ? headlineOf(fields) : null
+  const shown = structured ? head?.value : value
+  const validity = fields.find((f) => f.path === 'q.validity')?.value
+  const bool = typeof shown === 'boolean' || (!structured && /^bool/i.test(type ?? ''))
   const numeric = typeof value === 'number' || /int|real|word|byte|time/i.test(type ?? '')
-  const writable = value === undefined || value === null || typeof value !== 'object'
-
+  const writable = !structured
   const ask = (v: string | number | boolean) => {
     write.setError(null)
     setPending(v)
@@ -780,35 +854,56 @@ function WatchRow({
   return (
     <div className="rtacp-watch">
       <div className="rtacp-watch-main">
-        {bool && <span className={`testnet-dot ${value === true ? 'ok' : value === false ? '' : 'busy'}`} />}
+        <span className={bool ? `testnet-dot ${shown === true ? 'ok' : shown === false ? '' : 'busy'}` : undefined} />
         <TagName name={name} />
-        <span className="rtacp-watch-value mono">{showValue(value)}</span>
-        {writable && pending === null && (
-          bool ? (
-            <span className="rtacp-watch-set">
-              <button className="rtacp-mini" onClick={() => ask(true)}>TRUE</button>
-              <button className="rtacp-mini" onClick={() => ask(false)}>FALSE</button>
-            </span>
-          ) : editing ? (
-            <span className="rtacp-watch-set">
-              <input autoFocus className="ui-input rtacp-watch-input mono" value={draft}
-                inputMode={numeric ? 'decimal' : undefined}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') commitDraft()
-                  if (e.key === 'Escape') setEditing(false)
-                }} />
-              <button className="rtacp-mini" onClick={commitDraft}>Set</button>
-            </span>
-          ) : (
-            <button className="rtacp-mini" onClick={() => {
-              setDraft(value === undefined || value === null ? '' : String(value))
-              setEditing(true)
-            }}>Edit</button>
-          )
-        )}
+        <span className="rtacp-watch-set">
+          {typeof validity === 'string' && validity.toLowerCase() !== 'good' && (
+            <span className="rtacp-flag warn">{validity}</span>
+          )}
+          {structured && (
+            <button className="rtacp-mini" title={type ?? undefined} onClick={() => setOpen((o) => !o)}>
+              {open ? '▾' : '▸'} {fields.length} fields
+            </button>
+          )}
+        </span>
+        <span className={showValue(shown).length > 24 ? 'rtacp-watch-value mono long' : 'rtacp-watch-value mono'}>
+          {structured && !head ? '' : showValue(shown)}
+        </span>
+        <span className="rtacp-watch-set">
+          {writable && pending === null && !editing && (
+            bool ? (
+              shown === true || shown === false
+                ? <button className="rtacp-mini" onClick={() => ask(!shown)}>Set {shown ? 'FALSE' : 'TRUE'}</button>
+                : (
+                  <>
+                    <button className="rtacp-mini" onClick={() => ask(true)}>TRUE</button>
+                    <button className="rtacp-mini" onClick={() => ask(false)}>FALSE</button>
+                  </>
+                )
+            ) : (
+              <button className="rtacp-mini" onClick={() => {
+                setDraft(value === undefined || value === null ? '' : String(value))
+                setEditing(true)
+              }}>Edit</button>
+            )
+          )}
+        </span>
         <button className="rtacp-x" title="Stop watching" onClick={onRemove}>✕</button>
       </div>
+      {editing && pending === null && (
+        <div className="rtacp-confirm">
+          <input autoFocus className="ui-input rtacp-watch-input mono" value={draft}
+            inputMode={numeric ? 'decimal' : undefined}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commitDraft()
+              if (e.key === 'Escape') setEditing(false)
+            }} />
+          <Button onClick={commitDraft}>Set</Button>
+          <Button onClick={() => setEditing(false)}>Cancel</Button>
+        </div>
+      )}
+      {open && structured && <ValueTree value={value} head={head?.path ?? null} />}
       {pending !== null && (
         <div className="rtacp-confirm">
           <span>Write <b className="mono">{showValue(pending)}</b> to <span className="mono">{name}</span>?</span>
