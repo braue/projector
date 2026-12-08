@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>Remote Events &amp; Bus Restoration</title>
 <meta name="atlas-order" content="50">
-<meta name="atlas-tags" content="DAC,Remote event,Bus restoration (substation)">
+<meta name="atlas-tags" content="DAC,Remote event,Bus restoration,DA_BUS_RESTORE,Fast bus restore,Automatic return,Worked example">
 <style>
   body { font-family: ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13.5px; line-height: 1.6; color: #1a1a22; background: #fff; max-width: 800px; margin: 0 auto; padding: 32px; }
   code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 0.9em; background: #f2f3f5; border-radius: 3px; padding: 0 3px; word-break: break-word; }
@@ -48,12 +48,64 @@
 <body>
 <div class="masthead">
 <h1>Remote events and bus restoration</h1>
-<p></p>
+<p>Two event types that start outside the feeder itself: an event reported by a neighbouring DAC across a connector, and a substation bus that loses its source and is transferred to its tie.</p>
 <div class="chips"><span>§11</span><span>DA Lib / DA Adapter 105.0.2</span><span>Code-derived</span></div>
 </div>
+
 <h2 id="remote-ev">Remote event</h2>
-<p>A <code>DA_CONNECTOR</code> sets <code>RemoteEvent.Detected</code> on a local feeder when the DAC on the other side reports an event on the shared circuit (after the connector has been head or tail for 10 s). It confirms when the remote DAC confirms. Confirmation makes the connector's modelled source a root and flags the whole feeder for restoration, copying the remote side's shed permissive or source-group matching. <span class="src">Feeder/Event/Remote/class_RemoteEvent</span> <span class="src">OBJ/DA_CONNECTOR</span></p>
+<p>A <code>DA_CONNECTOR</code> sets <code>RemoteEvent.Detected</code> on a local feeder when the DAC on the other side reports an event on the shared circuit. It confirms when the remote DAC confirms. Confirmation makes the connector's modelled source a root and flags the whole feeder for restoration, copying the remote side's shed permissive or source-group matching. <span class="src">Feeder/Event/Remote/class_RemoteEvent</span> <span class="src">OBJ/DA_CONNECTOR</span></p>
+<ul>
+<li>Mapped only after the connector has been <b>head</b> (this DAC feeds the boundary) or <b>tail</b> (the partner feeds it) for 10 s. A connector whose role just changed, for example during a transfer, ignores remote events for those 10 s.</li>
+<li>A remote event clears any RTN on the feeder. It is confirmed only when there is no local fault (a local fault takes priority).</li>
+<li>The local feeder goes through UPDATE and ANALYZE like any event, so local devices are polled before anything is planned.</li>
+<li>Copying the partner's <code>MatchSourceGroup</code> means a live-load transfer requested by the partner (an overload transfer, a closed-transition RTN) is only planned onto a source of the same group on this side.</li>
+</ul>
+<div class="callout interp"><b>Interpretation</b> On the tail side the remote event is how a DAC learns that the far end of its own feeder has lost its source. Without it, a tail DAC would see only a dead section and would have to wait for its own loss-of-source timers.</div>
+
 <h2 id="busrestore">Bus restoration (substation)</h2>
-<p><code>DA_BUS_RESTORE</code> handles a substation bus transfer using <code>DA_MAIN</code> and <code>DA_TIE</code>: a <code>LossOfSource</code> trigger supervised by <code>TriggerSupervision</code>, detected after <code>DetectionTime</code> (2 s) and confirmed after <code>ConfirmationTime</code> (2 s); continues if <code>RestorationPermissive</code>; optional fast bus restore when the bus load is below the alternate's capacity; <code>MaxTransferableLoad</code>; optional automatic return after the LOS has been gone for <code>AutomaticReturnTime</code> (10 min) with <code>ReturnPermissive</code>; <code>ReturnFail</code> latches. A confirmed bus restore makes each affected feeder's source a root with shed permissives and blocks open-phase detection while it runs. <span class="src">OBJ/DA_BUS_RESTORE</span> <span class="src">ExternalHelpers/Bus/Restore/class_SimpleBusRestore</span></p>
+<p><code>DA_BUS_RESTORE</code> covers a simple substation: one bus, a normally-closed main breaker to the preferred source (<code>DA_MAIN</code>) and a normally-open tie to the alternate (<code>DA_TIE</code>). It runs beside the feeder logic, but uses the same solver and execution engine to move feeder load out of the way first. <span class="src">OBJ/DA_BUS_RESTORE</span> <span class="src">ExternalHelpers/Bus/Restore/class_SimpleBusRestore</span> <span class="src">class_SimpleBusReturn</span></p>
+<div class="card"><h4>The rules, stated plainly</h4><ol>
+<li>The trigger is your <code>LossOfSource</code> input ANDed with <code>Enable</code>. It must last <code>DetectionTime</code> (2 s) to be detected and <code>ConfirmationTime</code> (2 s) to be confirmed. <code>TriggerSupervision</code> must be TRUE at each of those moments.</li>
+<li>On confirmation the main is marked to open. The tie is marked to close only if <code>RestorationPermissive</code> is TRUE at that same instant.</li>
+<li>Every armed, non-abnormal feeder on the bus gets a bus-restore event. Its source becomes a root with shed permissives, so the solver may move or shed feeder load to make it fit.</li>
+<li>The bus is offered to the solver at <code>MIN(MaxTransferableLoad, bus rating)</code> while the transfer is in progress.</li>
+<li>Execution opens the main first. The tie closes only after no feeder on the bus still has a switch waiting to open.</li>
+<li>With <code>EnableFastBusRestore</code>, if the bus's normal rating is above the frozen bus load, the main opens and the tie closes at once, without waiting for the feeders.</li>
+</ol></div>
+
+<h2 id="br-detail">Detail</h2>
+<ul>
+<li><b>Bus load</b> is a 30 s average of current into the bus, delayed 30 s, frozen as soon as the loss is detected. So the figure used is the load from before the disturbance.</li>
+<li><b>Open phase</b>: while detection or the bus event is active, each feeder source on the bus has its open-phase latch cleared every scan. The feeders do not also run a loss-of-source of their own.</li>
+<li><b>Abnormal or unarmed feeders</b> on the bus get no bus-restore event. Their load is not planned for, but it is still on the bus when the tie closes.</li>
+<li>The confirmed output latches until a controller reset. The bus event itself is cleared when the DA sequence ends.</li>
+<li>Event report type <code>BusTransfer</code>. The revision history notes that the figures may not be exact because the bus logic sits outside the main solver.</li>
+</ul>
+
+<h2 id="br-return">Automatic return</h2>
+<ul>
+<li>Enabled by <code>AutomaticReturnEnable</code>. The timer is <b>started</b> by the falling edge of <code>LossOfSource</code> and only if, at that moment, all of these are true: <code>ReturnPermissive</code>, both switches present, online and not in comm failure, the bus live (Live1 on both sides), the tie closed and the main open. If any is missing at that instant, the return does not start until the next loss and recovery.</li>
+<li>After <code>AutomaticReturnTime</code> (10 min) the return runs. Closed transition: close the main, then open the tie. Open transition: open the tie, then close the main (a short outage).</li>
+<li><code>ReturnDone</code> pulses for 1 s once main closed and tie open have held for 5 s. If that is not reached 60 s after the return started, <code>ReturnFail</code> latches. It is cleared only by a controller reset.</li>
+<li>Which transition is used: closed if <code>ReturnMode</code> is CLOSED_TRANSITION or ALLOW_OPEN_TRANSITION and the source groups are judged to match. Open if ALLOW_OPEN_TRANSITION and they do not. Neither otherwise, in which case nothing operates and <code>ReturnFail</code> follows after 60 s.</li>
+</ul>
+<div class="warn"><b>Code caveat</b> The "source groups match" test compares each node's <code>Actual.SourceGroup</code> with the next node's <code>Actual.NodeSourceEquip</code>, which is an equipment index, not a source group. It passes only by numerical coincidence. Expect the automatic return to use open transition under ALLOW_OPEN_TRANSITION, and to end in <code>ReturnFail</code> without operating under the default CLOSED_TRANSITION. Confirm on a test set before relying on automatic return. <span class="src">OBJ/DA_BUS_RESTORE</span></div>
+
+<h2 id="br-example">Worked example</h2>
+<div class="flow">  Source 1 ──[MAIN, NC]──┐
+                         BUS ──┬── F1 ── ... (T1) ... feeder X
+  Source 2 ──[TIE, NO]───┘     └── F2 ── ... (T2) ... feeder Y
+  Bus rating 600 A, MaxTransferableLoad 400 A. Frozen bus load 520 A (F1 300 A, F2 220 A).
+  EnableFastBusRestore TRUE. RestorationPermissive TRUE. Source 1 trips.</div>
+<div class="tw"><table>
+<tr><th class="num">t</th><th>DAC</th></tr>
+<tr><td class="num">0</td><td>LossOfSource asserts. Bus load average frozen at 520 A.</td></tr>
+<tr><td class="num">2</td><td>Detected and confirmed (both 2 s). MAIN marked to open, TIE marked to close. F1 and F2 get bus-restore events. Bus capacity in the plan = MIN(400, 600) = 400 A.</td></tr>
+<tr><td class="num">2</td><td>Fast bus restore checks the bus's normal rating against 520 A. With the rating clamped to 400 A it does not apply, so the normal path is used.</td></tr>
+<tr><td class="num">2–12</td><td>F1 and F2 go through UPDATE and ANALYZE. The solver must fit 520 A into 400 A. It plans to move part of one feeder to its distribution tie, for example a section of F1 to feeder X through T1, or sheds by priority if allowed.</td></tr>
+<tr><td class="num">≈12</td><td>Execution: open MAIN. While a feeder switch is still to open (the section of F1 being moved), TIE waits. That switch opens, T1 closes, then TIE closes and picks up the rest.</td></tr>
+</table></div>
+<p class="why">Without the 400 A limit the frozen 520 A is below the 600 A rating, so fast bus restore would open MAIN and close TIE about 2 s after the trip, before the feeders were even polled.</p>
+<div class="callout interp"><b>Interpretation</b> Fast bus restore compares against the bus rating after the <code>MaxTransferableLoad</code> clamp, since the clamp is applied while the transfer flag is set. A transferable-load limit below the normal bus load therefore always forces the slower, solver-driven path.</div>
 </body>
 </html>

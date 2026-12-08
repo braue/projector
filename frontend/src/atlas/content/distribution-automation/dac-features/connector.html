@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>DAC-to-DAC Connectors</title>
 <meta name="atlas-order" content="20">
-<meta name="atlas-tags" content="DAC,Collaboration phases,What capacity each side sees,Outputs">
+<meta name="atlas-tags" content="DAC,Connector,Head,Tail,Collaboration phases,What capacity each side sees,RestoreCertain,Who restores the boundary,Outputs">
 <style>
   body { font-family: ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13.5px; line-height: 1.6; color: #1a1a22; background: #fff; max-width: 800px; margin: 0 auto; padding: 32px; }
   code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 0.9em; background: #f2f3f5; border-radius: 3px; padding: 0 3px; word-break: break-word; }
@@ -59,6 +59,17 @@
 <li>Remote switches are never operated directly: every remote open/close is a handshake request.</li>
 <li>Any connector in service disables overload detection and load shed scheme-wide.</li>
 </ol></div>
+<h2 id="con-model">The model each DAC builds</h2>
+<div class="flow">  [ &lt;Name&gt;_Src ]──[ SRC_SW ]──( SRC_LN )──[ EDGE_SW ]──( EDGE_LN )── local tie / boundary
+   remote source    remote source   remote    remote edge   boundary
+   Preference 1     availability    load      switch        line</div>
+<ul>
+<li>The remote source carries <code>Preference</code> 1, so it is a non-preferred source in the ranking (§13). A local alternate with the same result always wins.</li>
+<li><b>Head</b>: this DAC energises the boundary. <b>Tail</b>: the partner does. The role follows the live topology and can change during a transfer. Remote events are only mapped after a role has held for 10 s.</li>
+<li>Outside a collaboration the modelled switches copy the partner's real states. During the solution phases they show the partner's <i>planned</i> states instead (<code>CON.StatusOverridden</code> in 105.0.2), so each DAC plans against the other's intentions.</li>
+<li>The connector takes a feeder slot, so it counts against the AR licence (§02).</li>
+</ul>
+
 <h2 id="con-phases">Collaboration phases</h2>
 <div class="tw"><table>
 <tr><th>State</th><th>What happens</th></tr>
@@ -80,6 +91,30 @@
 </table></div>
 <p>The margin a DAC offers its partner is its node margin if the boundary is fed locally; otherwise the best margin over its open edge switches (minimum of node margin and switch capacity). <span class="src">Connector/Measurements/Current/mCON_getLocalMargin</span></p>
 <div class="callout interp"><b>Interpretation</b> A margin of exactly 0.1 A in a connector report means one side offered nothing (or a clamp to the dead side's margin) and the floor was applied. It is a symptom, not a real measurement.</div>
+<h2 id="con-arbitrate">Who restores the boundary</h2>
+<p>In phase one each DAC publishes its result for the boundary: margin, load it would shed, any extra load it needs the partner to take (<code>ExtraLoad</code>, the tail load), and <code>RestoreCertain</code>. <code>RestoreCertain</code> is TRUE when this DAC is head and can feed the boundary from a local (non-connector) source with positive normal margin and nothing shed. In phase two both DACs run the same comparison on the same numbers, so they reach the same answer independently. <span class="src">OBJ/DA_CONNECTOR.prv_Collab5</span></p>
+<div class="tw"><table>
+<tr><th>#</th><th>Test</th><th>Selected</th></tr>
+<tr><td>1</td><td>Exactly one side is <code>RestoreCertain</code></td><td>That side</td></tr>
+<tr><td>2</td><td>Both sides are <code>RestoreCertain</code></td><td>Neither. Treated as a conflict.</td></tr>
+<tr><td>3</td><td>Both adjusted temporary margins ≥ 0 (each side's margin minus the other's ExtraLoad)</td><td>Less load to shed, then more adjusted normal margin, then the head</td></tr>
+<tr><td>4</td><td>Only one side has adjusted temporary margin ≥ 0 and a temporary rating &gt; 0</td><td>That side</td></tr>
+<tr><td>5</td><td>Otherwise</td><td>Neither</td></tr>
+</table></div>
+<ul>
+<li>Tail safeguard: a tail DAC drops its own selection if the partner reports its source abnormal, unless the partner runs <code>RestoreAround</code>.</li>
+<li>If the partner is selected, the modelled edge and source switches are put on the must-close list and taken off the isolation list. In execution those closes go to the partner as handshake requests.</li>
+<li>If neither side is selected, the boundary section is not restored across the connector.</li>
+</ul>
+<div class="scen"><h3>Example: which DAC picks up the boundary section</h3><div class="b">
+<div class="flow">  DAC-1: A ── R1 ── R2 ──── T1 (DAC-1 edge) ══ connector ══ T2 (DAC-2 edge) ── R8 ── C :DAC-2
+                     ↑ fault        └── (T3 open) ── feeder D (DAC-1)
+  Fault R1–R2 on A. The section R2–T1 is dead and could be fed from D through T3 or from C.</div>
+<p><b>Phase one:</b> DAC-1 solves alone and finds D. DAC-2 solves alone and finds C. Each publishes its margin, load to shed and ExtraLoad. Neither is head of a live boundary, so neither is <code>RestoreCertain</code>.</p>
+<p><b>Phase two:</b> if D's temporary margin can't carry the section but C's can, only DAC-2 passes and test 4 selects it. DAC-1 then plans the connector closes as handshake requests and DAC-2 closes on its side. If both can carry it with no shedding, the higher normal margin wins. A tie goes to the head.</p>
+<p class="why">Because D is a local source and C sits behind a connector with <code>Preference</code> 1, DAC-1's own solver would rather use D. The arbitration only takes the boundary away from DAC-1 when DAC-2's numbers are actually better.</p>
+<p class="why">If DAC-2's offer had been clamped to 0.1 A (see the capacity floors above), test 4 would not select it. That is the Evergreen pattern.</p></div></div>
+
 <h2 id="con-exclude">When the partner sees this feeder as excluded</h2>
 <p>Each DAC sends <code>Exclude</code> to its partner, and the partner excludes the source it models behind the connector. The DAC sends <code>Exclude</code> only when its feeder on the connector is <b>abnormal</b> and either not armed or not allowed to isolate (abnormal-restoration mode without Isolate). The head DAC also sends it whenever its scheme has AR disabled. <span class="src">OBJ/DA_CONNECTOR</span></p>
 <div class="warn"><b>Code caveat</b> A feeder with no abnormal devices is never reported excluded, even when it is unarmed by operator Exclude or by underfrequency. In 105.0.1.100 any unarmed feeder was reported excluded. Confirm on a test set whether the partner can now plan restoration across the connector onto an excluded but normal feeder.</div>

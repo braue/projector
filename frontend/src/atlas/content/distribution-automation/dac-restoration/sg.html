@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>Settings Groups</title>
 <meta name="atlas-order" content="30">
-<meta name="atlas-tags" content="DAC">
+<meta name="atlas-tags" content="DAC,Settings groups,IncorrectSG,SSn,SRC_A,NormalSG,Worked examples">
 <style>
   body { font-family: ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13.5px; line-height: 1.6; color: #1a1a22; background: #fff; max-width: 800px; margin: 0 auto; padding: 32px; }
   code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 0.9em; background: #f2f3f5; border-radius: 3px; padding: 0 3px; word-break: break-word; }
@@ -48,15 +48,96 @@
 <body>
 <div class="masthead">
 <h1>Settings groups</h1>
-<p></p>
+<p>Reclosers and breakers carry a list of "when fed from this source, be in this group". The DAC enforces that list before it closes a tie, puts groups back during RTN, and alarms when a device sits in the wrong group.</p>
 <div class="chips"><span>§15</span><span>DA Lib / DA Adapter 105.0.2</span><span>Code-derived</span></div>
 </div>
+<div class="card"><h4>The rules, stated plainly</h4><ol>
+<li>A device's requirement is a short list of source→group pairs. The source is a circuit ID (<code>DA_FDR.ID</code>).</li>
+<li>A source that is not in the list puts <b>no</b> requirement on the device. The DAC never commands a group for it and never alarms.</li>
+<li>Groups are only commanded as part of a close. Before each close the DAC walks the area that close will feed and sends SSn to every device in the wrong group for the restoring source. The close waits until every one reports the right group.</li>
+<li>Devices with control inhibited are skipped by that walk, but they still raise <code>IncorrectSG</code> afterwards.</li>
+<li><code>IncorrectSG</code> is judged against the source that actually feeds the device. It is held off while that feeder has an event or RTN, and for 10 s after.</li>
+</ol></div>
+
+<h2 id="sg-define">How the requirement is defined</h2>
+<div class="tw"><table>
+<tr><th>Block</th><th>Pairs</th><th>Group status / command points</th></tr>
+<tr><td>Lib <code>DA_RECLOSER_AV_BV</code></td><td>6 (SRC_A/SG_A … SRC_F/SG_F)</td><td>SG1–SG8 / SS1–SS8</td></tr>
+<tr><td>Lib <code>DA_BREAKER_AV_BV</code></td><td>up to 6</td><td>SS1–SS6</td></tr>
+<tr><td>Adapter <code>DA_REC</code></td><td>6</td><td>SG1–SG8 / SS1–SS8</td></tr>
+<tr><td>Adapter <code>DA_BKR</code>, <code>DA_FDR_BKR</code> (<code>InitSettingsGroups</code>)</td><td>4 (SRC_A … SRC_D)</td><td>SG1–SG4 / SS1–SS4</td></tr>
+<tr><td>Pseudo breaker, DG POI</td><td>none passed</td><td>—</td></tr>
+</table></div>
 <ul>
-<li>Each SG-capable device (breakers, reclosers, pseudo breakers) has up to six source→group pairs. The device must be in the group mapped to whichever source currently feeds it (actual topology). <span class="src">Equipment/SettingGroup/EQUIPMENT_SETTING_GROUP_CHECK</span></li>
-<li><code>IncorrectSG</code> (device, feeder and scheme outputs) asserts after <code>SgAlarmDelay</code> (0 s) when the device is in the wrong group, but not within 10 s of a feeder event, RTN or an active SG command.</li>
-<li>During restoration the DAC changes groups <b>before</b> closing the tie (<a href="atlas:distribution-automation/dac-restoration/execution.html#ex-aux">§14</a>). During RTN it puts them back; RTN completion requires <code>NormalSG</code> (normally-closed devices on the feeder correct for the normal source).</li>
-<li>A device with InhibitControl is skipped for SG changes.</li>
-<li>Adapter: <code>SettingsGroupControlType</code> (e.g. SINGLE_PULSE) controls how the SSn output is delivered; SG1 status can be inverted by <code>AlternateSettings</code>.</li>
+<li><b>SRC</b> is the circuit ID, the value of <code>DA_FDR.ID</code>. That is the index of the circuit's SOURCE equipment, assigned at startup. It is not a feeder number. <span class="src">OBJ/DA_CIRCUIT</span> (<code>ID := iSRC</code>)</li>
+<li><b>SG</b> is a group number 1–8. A pair with SG 0, or above 8, is no requirement.</li>
+<li>Only the first pair that matches the source is used.</li>
+<li>A device has settings groups only while it is in service. Out of service = no SG behaviour.</li>
+<li>Adapter: <code>SettingsGroupControlType</code> sets how SSn goes out. SINGLE_PULSE pulses each SSn point. PAIR_TC sends odd-numbered SS points with a Trip op code and even-numbered ones with Close, for relays where two groups share one DNP control index. PAIR_CT is the reverse. <code>AlternateSettings</code> inverts the SG1 status.</li>
 </ul>
+
+<h2 id="sg-exec">Before a close: the settings-group walk</h2>
+<p><span class="src">ExecuteSolution/CommandChecks/class_CheckSettings</span> <span class="src">Shared/SG/checkSG</span></p>
+<ul>
+<li>Starts at the restoring source. Walks through equipment that is closed, plus the switch about to close. Does not pass through a switch already selected to open, and does not pass a SOURCE.</li>
+<li>So it covers the alternate feeder from its source to the tie, the tie itself, and every closed device in the dead area the tie will pick up. It stops at the far isolation points.</li>
+<li>For each device with settings groups and control not inhibited: if it has a pair for the restoring source and does not show that group, the DAC sets <code>SG.Control[n]</code>. That drives SSn through the command block (5 s pulse, 2 retries 7 s apart, <code>CMD_TIMEOUT</code> after <code>UpdateTimeLimit</code>).</li>
+<li>The close is held while any device on the walk is wrong. The request clears as soon as the device's SG status shows the group, or if the command fails.</li>
+<li>The walk is re-run every scan, so a device that changes group by itself, or is changed by hand, releases the close at once.</li>
+<li>105.0.2: the same walk trips closed DG POIs that the close would put on a disallowed circuit (§16). Diagnostics report that hold as a settings-group wait too.</li>
+</ul>
+<div class="callout interp"><b>Interpretation</b> Devices on the alternate feeder are normally already in their own source's group, so in practice the walk changes the tie and the devices in the area being picked up. Devices beyond a switch that will be opened keep their group, because they stay on their old source.</div>
+
+<h2 id="sg-alarm">IncorrectSG</h2>
+<p><span class="src">Equipment/SettingGroup/EQUIPMENT_SETTING_GROUP_CHECK</span> <span class="src">verifySG</span></p>
+<ul>
+<li>Checked for closed devices with settings groups. The source is whatever actually feeds the device's A-side node right now.</li>
+<li>Held off while the feeder of that source has an event latched or confirmed or RTN latched, while the device's normal feeder has RTN latched, or while any SSn request is active on the device. The hold-off lasts 10 s after the last of these ends.</li>
+<li>Then it must persist for <code>SgAlarmDelay</code> (0 s) to assert. It is reported per device, per feeder and scheme-wide.</li>
+<li>An inhibited device is not commanded but is still checked. It is the usual source of an <code>IncorrectSG</code> about 10 s after a successful restoration.</li>
+</ul>
+
+<h2 id="sg-rtn">Return to normal</h2>
+<ul>
+<li>RTN closes go through the same walk, now from the normal source. Devices are put back in their normal groups before the normally-closed switch closes.</li>
+<li>RTN is complete only when the feeder reports <code>NormalConfig</code> and <code>NormalSG</code>: every normally-closed device on it is in the group for its normal source.</li>
+<li><code>ReturnMode</code> SG_ONLY accepts RTN only when the switching is already normal, and is used to put groups back after someone restored the switching by hand.</li>
+</ul>
+
+<h2 id="sg-pitfalls">Configuration pitfalls</h2>
+<div class="tw"><table>
+<tr><th>Mistake</th><th>What you see</th></tr>
+<tr><td>SG status points not mapped, but pairs configured</td><td>The DAC never sees the group it asked for. SSn retries, then <code>CMD_TIMEOUT</code>. The device becomes abnormal (command failure), and the close waits until <code>ReconfigTimeLimit</code>: <code>RestorationFail</code>. Because the device is now abnormal, its feeder is abnormal too, and with mode None it is no longer used for anything until reset.</td></tr>
+<tr><td>SRC entered as a feeder number</td><td>It matches no circuit ID. The device has no requirement for any real source. No commands, no alarms. The protection simply stays in whatever group it is in.</td></tr>
+<tr><td>Pair for the normal source missing</td><td>RTN can't put the device back. With no pair for its normal source there is nothing for <code>NormalSG</code> to check, so RTN completes while the device stays in the alternate group.</td></tr>
+<tr><td>SSn command point wired to the wrong group</td><td>The relay changes to a different group. The status never shows the requested one, so the same failure as above.</td></tr>
+</table></div>
+
+<h2 id="sg-examples">Worked examples</h2>
+<div class="flow">  SUB A ──[BKR-A]── R1 ──── R2 ──── R3 ──── (T1 open) ──── R4 ──[BKR-B]── SUB B
+                       fault ↑
+  Pairs:  R3  A→SG1, B→SG2        T1  A→SG1, B→SG2        R4  B→SG1
+  R2: no pairs.   Fault between R1 and R2. R2 opened as isolation. Restore R2–T1 from B.</div>
+
+<div class="scen"><h3>1. Two devices change before the tie closes</h3><div class="b">
+<p>The walk starts at SUB B: BKR-B, R4 (on B, in SG1, correct for B), T1 (the switch to close, in SG1, needs SG2), R3 (closed in the dead area, in SG1, needs SG2), then R2 (open, the walk stops).</p>
+<p><b>DAC:</b> SS2 to T1 and to R3 in the same scan. T1's close waits. When both report SG2, T1 closes. The close-onto-fault window starts with the new settings in force.</p>
+<p class="why">If R3 reports first, T1 still waits. If R3 never reports, T1 never closes and the sequence ends with <code>RestorationFail</code> at <code>ReconfigTimeLimit</code>.</p></div></div>
+
+<div class="scen"><h3>2. A device with no pair for the new source</h3><div class="b">
+<p>Change R3's pairs to only A→SG1.</p>
+<p><b>DAC:</b> The walk meets R3, finds no pair for B, and asks nothing. T1 changes alone. After the transfer R3 is fed from B with no requirement, so it never shows <code>IncorrectSG</code>.</p>
+<p class="why">This is how to leave a device's protection alone on purpose. It is also what happens by accident when a pair is mistyped.</p></div></div>
+
+<div class="scen"><h3>3. Inhibited device in the pick-up area</h3><div class="b">
+<p>R3 has SCADA inhibit set.</p>
+<p><b>DAC:</b> The walk skips R3. T1 changes to SG2 and closes. R3 is now fed from B while still in SG1. Ten seconds after the sequence ends, R3, feeder A and the scheme show <code>IncorrectSG</code>. It clears when someone changes R3's group by hand or the feeder returns to normal.</p></div></div>
+
+<div class="scen"><h3>4. Return to normal</h3><div class="b">
+<p>The fault is repaired and crews have closed R1, so A feeds up to R2 again. Operator requests RTN on feeder A. ReturnMode CLOSED_TRANSITION.</p>
+<p><b>DAC:</b> R2 (normally closed, open) is the close. The walk starts at SUB A: BKR-A, R1, then R2 (the switch to close), then R3 (closed, in SG2, needs SG1 for A). T1 is selected to open, so the walk stops there. SS1 goes to R3. When R3 shows SG1, R2 closes, A and B are briefly tied, and T1 is opened as soon as R2 shows closed. T1 is now open, fed from nowhere, and keeps SG2. RTN completes when <code>NormalSG</code> is TRUE.</p>
+<p class="why">T1 being left in SG2 is not an <code>IncorrectSG</code>: it is open, and the alarm only checks closed devices.</p></div></div>
+
+<p class="srcs"><span class="src">Equipment/SettingGroup/*</span> <span class="src">Shared/SG/checkSG</span> <span class="src">ExecuteSolution/CommandChecks/class_CheckSettings</span> <span class="src">ADP/DA_REC</span> <span class="src">ADP/DA_BKR.InitSettingsGroups</span></p>
 </body>
 </html>

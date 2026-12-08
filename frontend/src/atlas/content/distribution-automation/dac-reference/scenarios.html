@@ -97,6 +97,14 @@
 <div class="scen"><h3>Breaker failure on a feeder breaker</h3><div class="b">
 <p><b>Adapter:</b> Every feeder on that bus gets a source event; the failed breaker's own feeder isolates its breaker zone. <b>Lib:</b> the failed device is never used as an isolation point; when armed, isolation extends around it to the next controllable switches.</p></div></div>
 
+<div class="scen"><h3>Pseudo breaker: substation breaker trips for a fault below the first recloser</h3><div class="b">
+<p>R1 saw the fault and stayed closed. The real breaker trips, recloses and locks out.</p>
+<p><b>DAC:</b> The pseudo breaker shows open with fault at the first dead moment, and locked out after <code>LockoutPeriod</code> (45 s) of continuous dead. That is miscoordination with an inhibited device: the fault is isolated at R1/R2 and every first-level device is opened, so everything beyond the breaker zone is restored from ties. The breaker zone stays dead. <a href="atlas:distribution-automation/dac-features/pseudo-breaker.html#pb-example">Pseudo breakers</a></p></div></div>
+
+<div class="scen"><h3>Pseudo breaker: fault in the breaker zone</h3><div class="b">
+<p>R1 saw nothing. The real breaker locks out.</p>
+<p><b>DAC:</b> The pseudo breaker never trips, because no first-level device saw fault. The feeder is dead from the source with no fault: loss of source after about 70 s, if LOS detection is on. Restoration opens R1 and closes a tie. The event is reported as <code>LossOfSource</code>, not <code>PermanentFault</code>.</p></div></div>
+
 <h2 id="sc-capacity">Capacity, voltage, permissive</h2>
 <div class="scen"><h3>Alternate B cannot carry all of A's dead load</h3><div class="b">
 <p><b>DAC:</b> The solver tries splitting the dead area at internal switches across several ties (B, C…), and cascading transfers within TransferDepth. If no combination fits within temporary ratings, the best plan picks up what it can and leaves the rest dead (only if that dead part is shed-permissive; otherwise the plan is rejected with <code>NoResSrc</code>). Result: <code>CapacityLimit</code>, <code>RestorationFail</code>.</p></div></div>
@@ -156,7 +164,7 @@
 <p><b>DAC:</b> The UF-detected device opened (or downstream voltage dead) → feeder <code>ExcludedByUnderFrequency</code> → unarmed. No restoration attempt, and the feeder is not an alternate, until the UF indication clears plus MAX(OpenPhaseConfirmTime, FaultHoldTime), or reset.</p></div></div>
 
 <div class="scen"><h3>DG on the faulted feeder</h3><div class="b">
-<p><b>DAC:</b> DG trip after 5 s because its feeder has a fault (unless RideThrough.Fault). If the DG's section is later restored from an alternate that is not in its <code>Circuit</code> list and the DG still has close permissive, the DAC opens the POI before closing the tie and the close waits. Otherwise it trips after the transfer (DisallowedCircuit). Back on an allowed circuit with nothing in progress → EnableClose after 5 s.</p></div></div>
+<p><b>DAC:</b> The DG POI is tripped on the scan the feeder's fault latches (no delay on a local circuit), unless <code>RideThrough</code> Fault is set. That happens for temporary faults too. If the DG's section is later restored from an alternate that is not in its <code>Circuit</code> list and the POI is still closed with close permissive, 105.0.2 opens the POI before closing the tie and the close waits. Otherwise the DG is tripped right after the transfer (<code>DisallowedCircuit</code>, no exemption). Close permissive comes back once it is on an allowed circuit, the fault has unlatched and no DA sequence is in progress anywhere. Only DG fed through a DAC connector gets the 5 s delay. <a href="atlas:distribution-automation/dac-features/dg.html#dg-examples">§16 examples</a></p></div></div>
 
 <div class="scen"><h3>Return to normal requested</h3><div class="b">
 <p><b>DAC:</b> If nothing is abnormal anywhere on the normal path: open normally-open points that are closed, close normally-closed points that are open, closed transition where both sides share a source group and Live2; settings groups returned. Any abnormal or unoperable device → <code>AbnormalCondition</code>, nothing switched. Source-group mismatch → <code>CapacityLimit</code>. A new event during RTN cancels it.</p></div></div>

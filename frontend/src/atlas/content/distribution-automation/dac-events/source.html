@@ -78,5 +78,37 @@
 <tr><td>Confirmed LOS on an IsolateBreakerZone circuit</td><td>That circuit (<code>SourceEvent_Voltage</code>)</td><td>Yes</td></tr>
 </table></div>
 <p class="srcs"><span class="src">ADP/DA_FDR_BKR</span> <span class="src">ADP/DA_XFMR_MAIN_BUS</span> <span class="src">ADP/DA_FDR</span></p>
+
+<h2 id="se-examples">Worked examples</h2>
+<div class="flow">  XFMR-1 ── BUS-1 ──┬──[BKR-1]── zone ── R11 ── ... (T13 open) ... BUS-2 feeder F21
+                    ├──[BKR-2]── zone ── R21 ── ... (T22 open) ... BUS-2 feeder F22
+                    └──[BKR-3]── zone ── R31 ── ... (no tie)
+  F21 and F22 are on another transformer, armed, healthy, Live2, with margin.</div>
+
+<div class="scen"><h3>1. Transformer bank lockout, breaker zones kept</h3><div class="b">
+<p><code>BankLockout</code> asserts. <code>BankLockout_IsolatesBreakerZone</code> FALSE.</p>
+<p><b>DAC:</b> All three feeders get a rising <code>SourceEvent</code> and go to UPDATE. Each confirms as soon as it reaches ANALYZE. The isolation point is the first switching device, the breaker. Each breaker is opened now if it is still closed, and a breaker that has already tripped still produces a root behind it. The solve then picks T13 for feeder 1 and T22 for feeder 2. Feeder 3 has no tie within <code>TransferDepth</code>, so its load is classed non-restorable and stays dead. None of the three can serve as an alternate while its source event is latched.</p>
+<p class="why">The breaker zones (BKR to R11, R21) are restored with the rest, because the breaker is the boundary.</p></div></div>
+
+<div class="scen"><h3>2. Same, with BankLockout_IsolatesBreakerZone TRUE</h3><div class="b">
+<p><b>DAC:</b> The isolation moves one step out. R11, R21 and R31 are opened and the loads beyond them restored through T13 and T22. The breaker zones are left dead.</p>
+<p class="why">Use this when the breaker zone is part of the substation exposure (cable, getaway) and should not be re-energised from a tie until someone has looked at it.</p></div></div>
+
+<div class="scen"><h3>3. Source event while a fault is also present</h3><div class="b">
+<p>Feeder 1 has a fault below R11. The bus locks out before R11 finishes its sequence.</p>
+<p><b>DAC:</b> The source event stands in for the lockout. The fault is confirmed and located at once (below R11, above the next device that did not see it), without waiting for a relay lockout. The fault zone is isolated as usual. A miscoordinated device at the first level is not reclosed, because the source side can't be trusted. Load beyond the fault isolation goes to T13.</p></div></div>
+
+<div class="scen"><h3>4. Source event on an abnormal feeder</h3><div class="b">
+<p>R21 is in local when the bank locks out. Abnormal restoration mode None.</p>
+<p><b>DAC:</b> Feeder 2 is abnormal and not allowed to isolate, so its source event is ignored. Feeders 1 and 3 are handled as in example 1. Feeder 2 stays dead until someone acts.</p>
+<p class="why">With mode Isolate or stronger the source event would be accepted, and R21 itself would be isolated if it lost power.</p></div></div>
+
+<div class="scen"><h3>5. Pseudo-breaker feeders</h3><div class="b">
+<p>Feeder 1 uses <code>DA_FDR_PSEUDO_BKR</code> instead of a real breaker.</p>
+<p><b>DAC:</b> The first switching device is the pseudo breaker, which can't be controlled. Isolation passes through it and stops at R11, so feeder 1 behaves as in example 2 whatever the zone option says. See <a href="atlas:distribution-automation/dac-features/pseudo-breaker.html">Pseudo breakers</a>.</p></div></div>
+
+<div class="scen"><h3>6. Loss of source on a circuit with IsolateBreakerZone</h3><div class="b">
+<p>The transmission source drops. No bank or bus lockout is reported. Feeder 1's <code>DA_FDR</code> has <code>IsolateBreakerZone</code> in its device definition.</p>
+<p><b>DAC:</b> About 70 s later the loss of source is confirmed and is restorable. The Adapter converts it into a source event (<code>SourceEvent_Voltage</code>), so the breaker zone is isolated at R11 instead of opening BKR-1, and the load beyond R11 goes to T13.</p></div></div>
 </body>
 </html>

@@ -1002,9 +1002,8 @@ sc('dg', 'DG on wrong circuit', '≈45 s', [
   r.log(0.15, 'Field', 'DG inverter ceases to energise', 'Its own anti-islanding. The POI breaker stays closed.');
   let poiOpen = false;
   if (o.ride === 'None') {
-    const t = tD + 5;
-    r.timer('DG TripDelay (flicker)', tD, 5, undefined, 'min', 'DgFlickerDelayTime 5 s');
-    cmd(r, S, t, 'DG POI', 'open', W('RideThrough None: DG is tripped 5 s after its feeder has a fault.', 'OBJ/DA_DG_UNIT', '§16 DG'));
+    const t = tD + S.Scan;
+    cmd(r, S, t, 'DG POI', 'open', W('RideThrough None: feeder A has a latched fault, so the POI is tripped on the next scan. TripDelay is 0 s on a local circuit. The 5 s DgFlickerDelayTime applies only when the DG is fed through a DAC connector.', 'OBJ/DA_DG_UNIT', '§16 DG'));
     poiOpen = true;
   } else r.log(tD + 0.2, 'DAC-1', 'DG POI: no trip', 'RideThrough covers fault and isolation', W('RideThrough All (7) exempts fault, isolation and close-transition trips. A disallowed circuit still trips.', 'OBJ/DA_DG_UNIT', '§16 DG'));
   const tR2 = cmd(r, S, tC, 'R2', 'open', W('Isolation at confirmation.', 'fb_PermFaultIsolation', '§07 Permanent faults'));
@@ -1021,10 +1020,9 @@ sc('dg', 'DG on wrong circuit', '≈45 s', [
   let tEnd = tk;
   if (!poiOpen && !v2) {
     r.log(tk + 0.1, 'DAC-1', 'DG POI: SourceInValid', 'Closed POI now on Feeder B', W('105.0.1.100 has no pre-close DG check, so T1 closes with the POI closed. The DG then sees a transfer to an invalid source.', 'ExternalHelpers/DG/Equip/mDgIsConnectable', '§16 DG'), 'bad');
-    r.timer('DG TripDelay (transferred to invalid source)', tk, 5, undefined, 'min', 'DgFlickerDelayTime');
-    tEnd = cmd(r, S, tk + 5, 'DG POI', 'open', W('Transferred to an invalid source: TripDelay runs 5 s, then the POI opens. RideThrough does not cover this case.', 'OBJ/DA_DG_UNIT', '§16 DG'));
+    tEnd = cmd(r, S, tk + S.Scan, 'DG POI', 'open', W('Transferred to an invalid source: the POI is tripped on the next scan (TripDelay 0 s on a local circuit). RideThrough does not cover this case.', 'OBJ/DA_DG_UNIT', '§16 DG'));
   }
-  r.log(tEnd + 0.1, 'DAC-1', 'DG POI: DisallowedCircuit', 'No close permissive while on Feeder B', W('Close permissive is given only 5 s after the DG is back on an allowed circuit with no fault and no DA sequence in progress.', 'OBJ/DA_DG_UNIT', '§16 DG'), 'warn');
+  r.log(tEnd + 0.1, 'DAC-1', 'DG POI: DisallowedCircuit', 'No close permissive while on Feeder B', W('Close permissive is given only once the DG is back on an allowed circuit, its feeder fault has unlatched and no DA sequence is in progress anywhere.', 'OBJ/DA_DG_UNIT', '§16 DG'), 'warn');
   endSeq(r, S, Math.max(tk, tEnd), { reset: ['R1'] });
   r.focus = ts + 1;
   return r;

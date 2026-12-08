@@ -102,7 +102,7 @@
 <tr><td>Detection OFF, downstream device has <b>no protection</b> (e.g. a switch with fault indication) and is controllable</td><td>Same correction. This is ordinary sectionalising: the upstream protective device is expected to trip for faults below a non-protective switch.</td></tr>
 <tr><td>Detection OFF, downstream device <b>has protection</b></td><td>No correction. Equipment between the locked-out device and the fault is flagged <code>MiscoordinationIsolation</code> and treated as non-restorable. Only load beyond the fault isolation is restored.</td></tr>
 <tr><td>Locked-out device is at the first switch level and the feeder has a source event</td><td>Never reclosed (the source side is not trustworthy).</td></tr>
-<tr><td>Locked-out device is inhibited (cannot be reclosed)</td><td>An isolation search is run from it instead. If it is a pseudo breaker (no current and no voltage measurement) at the first level, the whole breaker zone is isolated.</td></tr>
+<tr><td>Locked-out device is inhibited (cannot be reclosed)</td><td>An isolation search is run from it instead. If it is a pseudo breaker (no current and no voltage measurement) at the first level, the whole breaker zone is isolated (<a href="atlas:distribution-automation/dac-features/pseudo-breaker.html#pb-misc">Pseudo breakers</a>).</td></tr>
 </table></div>
 <p>If a ReturnClose device is also on the isolation list, the solver drops the reclose and reports it as a miscoordination switch.</p>
 

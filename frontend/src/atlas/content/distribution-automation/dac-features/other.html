@@ -54,9 +54,19 @@
 <h2 id="blockclose">Block close</h2>
 <p>For devices with a <code>CloseBlocked</code> feedback, the DAC pulses <code>BlockClose</code> (1 s pulses, 10 s period) until the IED confirms the block, and <code>EnableClose</code> to remove it. <code>BlockCloseMode</code>: <code>BlockCloseDisabled</code> (Adapter default); <code>AllClosedTransition</code> (Lib default) blocks closing of an open device with sources on both sides; <code>DifferentSourceGroup</code> blocks only when the two sides have different source groups. A device the DAC has selected to close is unblocked. Only active while the device is online and healthy. <span class="src">Equipment/BlockCloseLogic/fb_BlockClose</span></p>
 <div class="callout interp"><b>Interpretation</b> Block close protects against someone (or a local auto-close scheme) paralleling two live sources at a tie the DAC did not intend to close.</div>
+<ul>
+<li>"Sources on both sides" is topology, not voltage: each terminal of the open device reaches a SOURCE through closed equipment. A dead feeder still counts as a source until something opens between it and the tie.</li>
+<li>The decision is re-made every scan. In <code>AllClosedTransition</code> the unblock is simply "not block": as soon as one side loses its source the DAC pulses <code>EnableClose</code> to lift the block.</li>
+<li>In <code>DifferentSourceGroup</code> a side whose node group is 65535 (de-energised load, or a bus fed by mixed groups) never causes a block.</li>
+<li>Only the A-side source is ignored when the DAC selects the device to close. That is enough to clear the condition, so the DAC's own planned closes are unblocked first.</li>
+</ul>
+<div class="scen"><h3>Example: tie between two feeders, AllClosedTransition</h3><div class="b">
+<p>T1 is open with feeder A on one side and feeder B on the other. Both sides are sourced, so the DAC pulses <code>BlockClose</code> every 10 s until T1 reports <code>CloseBlocked</code>. A line crew can't close T1 from the panel while the block is in.</p>
+<p>A fault locks out A's breaker. T1's A side now reaches no source, so the DAC pulses <code>EnableClose</code> until the block drops, even before the fault is located. The solver selects T1 to close, and the close goes out. After RTN opens T1 again with both sides sourced, the block is put back.</p>
+<p class="why">If the DAC is disabled while T1 is blocked, the block stays in the relay. Nothing in the DAC lifts it while AR is off.</p></div></div>
 
 <h2 id="uf">Underfrequency load shed support</h2>
-<p>A device's <code>UnderFrequencyDetected</code> (Adapter: <code>FrequencyLockout</code> point) is held for <code>AnalyzeTimeLimit</code>. It latches if the device opened within 10 s or the voltage downstream went dead for <code>EventDetectTime</code>. While latched, plus MAX(<code>OpenPhaseConfirmTime</code>, <code>FaultHoldTime</code>), the feeder is <code>ExcludedByUnderFrequency</code> (unarmed), so the DAC does not try to restore load that UFLS deliberately dropped. Scheme or feeder reset clears it. Pseudo breakers have no UF input. <span class="src">Feeder/UnderFrequenceTrip/fb_UF_Check</span> <span class="src">Feeder/FEEDER</span></p>
+<p>A device's <code>UnderFrequencyDetected</code> (Adapter: <code>FrequencyLockout</code> point) is held for <code>AnalyzeTimeLimit</code>. It latches if the device opened within 10 s or the voltage downstream went dead for <code>EventDetectTime</code>. While latched, plus MAX(<code>OpenPhaseConfirmTime</code>, <code>FaultHoldTime</code>), the feeder is <code>ExcludedByUnderFrequency</code> (unarmed), so the DAC does not try to restore load that UFLS deliberately dropped. Scheme or feeder reset clears it. Pseudo breakers have no UF input (§18a). <span class="src">Feeder/UnderFrequenceTrip/fb_UF_Check</span> <span class="src">Feeder/FEEDER</span></p>
 
 <h2 id="nlb">Non-load-break switches</h2>
 <ul>
@@ -69,10 +79,15 @@
 <p><code>DA_SWITCH_AV_BV</code> has optional fault detection and no protection. A fault seen by such a switch is located normally; when an upstream protective device locks out, it is reclosed after the switch isolates, regardless of the miscoordination setting (<a href="atlas:distribution-automation/dac-events/fault.html#miscoord">§07</a>). A switch with no fault detection is transparent to fault location: the fault zone extends past it.</p>
 
 <h2 id="pseudo">Pseudo breakers</h2>
-<p><code>DA_PS_BREAKER_AV_BV</code> (Adapter <code>DA_PSEUDO_BKR</code>, <code>DA_FDR_PSEUDO_BKR</code>) represents a breaker whose data the DAC does not have directly: protection, fault, reclose and settings groups exist, but no current measurement and no UF detection. A locked-out, inhibited pseudo breaker at the first level with no current or voltage measurement causes the breaker zone to be isolated.</p>
+<p><code>DA_PS_BREAKER_AV_BV</code> (Adapter <code>DA_PSEUDO_BKR</code>, <code>DA_FDR_PSEUDO_BKR</code>) stands in for a substation breaker the DAC can't see or control. Its status, fault and lockout are synthesized from the first recloser and the downstream PTs. It has its own page: <a href="atlas:distribution-automation/dac-features/pseudo-breaker.html">Pseudo breakers</a>.</p>
 
 <h2 id="spare">Spare breaker</h2>
-<p><code>DA_BREAKER_AV_BV.pSpareBreaker</code> + <code>SpareInService</code>: when the spare is in service the breaker's B-side connection is swapped to the spare's, both devices are cross-referenced (<code>ActiveSwappedDevice</code>), and a topology reset rebuilds the model. Not processed while DA is in progress.</p>
+<p><code>DA_BREAKER_AV_BV.pSpareBreaker</code> + <code>SpareInService</code>: when the spare is in service the breaker's B-side connection is swapped to the spare's, both devices are cross-referenced (<code>ActiveSwappedDevice</code>), and a topology reset rebuilds the model. Not processed while DA is in progress. <span class="src">OBJ/DA_BREAKER_AV_BV</span></p>
+<ul>
+<li>The swap is triggered by any change of <code>SpareInService</code>. The rebuild is a topology reset, which also clears every DG's "source seen" latch and re-runs node assignment.</li>
+<li>Pseudo breakers have no spare-breaker link.</li>
+</ul>
+<div class="callout interp"><b>Interpretation</b> Example: feeder 3's breaker is out for maintenance and the bus spare is racked in its place. Setting <code>SpareInService</code> makes feeder 3's line hang off the spare in the model, so the spare's status, protection and settings groups are what the DAC sees at the head of feeder 3. If the flag is changed while an event is being worked, the swap waits until the sequence ends.</div>
 
 <h2 id="singlephase">Single-phase operate devices</h2>
 <p>In the Adapter, per-phase status and lockout points feed a single DAC status: in three-phase (gang) mode any phase not confirmed open is treated as closed, and lockout needs all phases; in single-phase lockout mode the device is "prefer open" (any phase lockout counts) except during RTN of a normally-open device. Mixed phases set <code>PhaseDiscrepancy</code>, which the engine handles specially in voltage inference, RTN and execution. <span class="src">ADP/DA_REC.prv_StatusInputs</span></p>

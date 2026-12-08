@@ -95,5 +95,30 @@
 <li>Adapter: on circuits with <code>IsolateBreakerZone</code> set, a confirmed and restorable LOS is converted into a <b>source event</b> so that the breaker zone is isolated (<a href="atlas:distribution-automation/dac-events/source.html">§09</a>). <span class="src">ADP/DA_FDR</span></li>
 <li>No immediate isolation is done on a feeder with an open-phase or LOS event unless that feeder is set to isolate open phases.</li>
 </ul>
+
+<h2 id="op-examples">Worked examples</h2>
+<div class="flow">  SUB A ──[BKR-A]── R1 ──── S2 ──── R3 ──── (T1 open) ──── Feeder B
+                         NLB, PT    ↑ open conductor (one phase) between S2 and R3
+  R1, R3 have PTs on both sides. S2 is a non-load-break switch with a PT.
+  Open-phase detection on. Feeder A armed for open phase (all PTs Live1 for 30 s).</div>
+
+<div class="scen"><h3>1. IsolateOpenPhase FALSE (Adapter default)</h3><div class="b">
+<p><b>t = 0:</b> one phase drops below the break. R3's PTs read Dead on the lowest phase. S2 is live on all phases.</p>
+<p><b>t = 10 s:</b> S2's B-side PT is still live and R3's A-side PT is dead, so the dead section starts on the line between them. That line is the first piece of equipment with live above and only dead below. The open phase latches and feeder A goes to UPDATE.</p>
+<p><b>t = 70 s:</b> confirmed. The location is the S2–R3 section (depth ≥ 1, so not a loss of source). R3, the next switch below the dead zone, becomes a root and is opened in execution. T1 closes from B.</p>
+<p class="why">Result: load past R3 is back on three phases. The S2–R3 section stays as it is, fed on two phases from A. The DAC leaves it to the crew.</p></div></div>
+
+<div class="scen"><h3>2. IsolateOpenPhase TRUE</h3><div class="b">
+<p>Same detection and confirmation. Now the upstream side is isolated too. The nearest closed controllable switch upstream of the open section is S2. It can't break load, so the DAC looks further up for a load-break device that can de-energise it and finds R1.</p>
+<p><b>Execution:</b> R1 gets <b>TripReclose</b>. R1 trips, S2 is opened dead, R1 recloses. R3 opens and T1 closes from B.</p>
+<p class="why">Result: the S2–R3 section is dead on all phases. The R1–S2 section has a short outage while R1 trips and recloses. If no load-break device could de-energise S2 without reaching a source, the upstream isolation would simply be skipped.</p></div></div>
+
+<div class="scen"><h3>3. S2 has no PT</h3><div class="b">
+<p>S2 has no sensing of its own. Its voltage is inferred along the single metered path from R1.</p>
+<p><b>DAC:</b> The DAC can't tell which side of S2 the open conductor is on. S2 gets <code>InhibitControlOpenPhaseIsolation</code> and is not used as an isolation point. The open-phase zone runs from R1 to R3. With IsolateOpenPhase TRUE the upstream isolation lands on R1 itself, so the R1–S2 load is lost too. The event report lists S2 as open-phase-inhibited.</p></div></div>
+
+<div class="scen"><h3>4. Open phase not seen</h3><div class="b">
+<p>A capacitor bank below the break holds the dead phase at about 40 % of nominal.</p>
+<p><b>DAC:</b> 40 % is Indeterminate, not Dead. The detector needs everything below the device to be Dead, so nothing latches. The same happens if a DG keeps the section energised, or if any PT on the feeder had not re-armed after a recent operation.</p></div></div>
 </body>
 </html>

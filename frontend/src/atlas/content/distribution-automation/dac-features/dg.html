@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>Distributed Generation</title>
 <meta name="atlas-order" content="10">
-<meta name="atlas-tags" content="DAC">
+<meta name="atlas-tags" content="DAC,DG,RideThrough,Islanded,DisallowedCircuit,Close permissive,Pre-close check,Circuit list,Worked examples">
 <style>
   body { font-family: ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13.5px; line-height: 1.6; color: #1a1a22; background: #fff; max-width: 800px; margin: 0 auto; padding: 32px; }
   code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 0.9em; background: #f2f3f5; border-radius: 3px; padding: 0 3px; word-break: break-word; }
@@ -48,27 +48,156 @@
 <body>
 <div class="masthead">
 <h1>Distributed generation</h1>
-<p><code>DA_DG_UNIT</code> (Adapter <code>DA_DG</code>) models a DG point of interconnection the DAC can trip and permit to reconnect.</p>
+<p><code>DA_DG_UNIT</code> (Adapter <code>DA_DG</code>) models a DG point of interconnection (POI). The DAC never runs the DG. It only decides two things: when to trip the POI, and when to let the DG close back in.</p>
 <div class="chips"><span>§16</span><span>DA Lib / DA Adapter 105.0.2</span><span>Code-derived</span></div>
 </div>
 <div class="card"><h4>The rules, stated plainly</h4><ol>
-<li>DG is tripped 5 s after its feeder has a fault, it becomes islanded, it is paralleled across a valid and an invalid circuit, or it ends up on a circuit it is not allowed on, unless its <code>RideThrough</code> setting covers that case. A disallowed circuit always trips.</li>
-<li>Before closing a switch, the DAC checks every closed DG point of interconnection the close would feed. If the restoring source is not in that DG's <code>Circuit</code> list and its <code>ClosePermissive</code> feedback is TRUE, the DAC opens the POI at once and the close waits. No 5 s delay and no <code>RideThrough</code> exemption apply.</li>
-<li>DG is given a close permissive 5 s after it is back on an allowed circuit with no fault and no DA sequence in progress.</li>
-<li>If DG exists anywhere in the system, post-outage reporting is turned off, and DG output is ignored in capacity margins.</li>
+<li>Every scan the DAC walks from the POI's feeder side and lists every source it can reach through closed equipment. That list decides everything: islanded (no source), on an allowed circuit, on a disallowed circuit, or paralleled across both.</li>
+<li>The POI is tripped when its feeder has <b>any latched fault</b>, when it is islanded, or when it is paralleled across an allowed and a disallowed circuit, unless the matching <code>RideThrough</code> bit is set. Being fed only by a disallowed circuit always trips.</li>
+<li>A DG fed from a local circuit trips <b>with no delay</b>. The 5 s delay (<code>DgFlickerDelayTime</code>) applies only while the DG is fed through a DAC connector, and for 5 s after it stops being fed that way.</li>
+<li>Before closing a switch, the DAC trips any closed POI the close would put on a source outside that DG's <code>Circuit</code> list, and the close waits (105.0.2).</li>
+<li>Close permissive is given once the DG is fed only by allowed circuits, its feeder has no latched fault, and no DA sequence is in progress anywhere. The DAC pulses <code>EnableClose</code> until the DG reports <code>ClosePermissive</code>.</li>
+<li>All DG control stops while AR is off, the DG is out of service or abnormal, its feeder is excluded or unarmed, or it has not seen a source since the last reset.</li>
 </ol></div>
+
+<h2 id="dg-model">How a DG sits in the model</h2>
+<div class="flow">  feeder ── node A ──[ &lt;Name&gt;_POI ]── node B1 ──( &lt;Name&gt;_Unit )
+                       RECLOSER               DG_UNIT line, Allocation 1
+                       protection, reclose    no source equipment behind it</div>
+<p>The block creates two equipment entries. The POI is a recloser with protection, fault detection and reclosing, always in Remote, never hot-line tagged. Behind it is a line of type <code>DG_UNIT</code>. There is no <code>SOURCE</code> equipment behind the POI, so the DAC never treats a DG as a restoration source. <span class="src">OBJ/DA_DG_UNIT</span></p>
+<div class="tw"><table>
+<tr><th>Input</th><th>What the engine does with it</th></tr>
+<tr><td><code>Status</code></td><td>POI closed. <code>NormalStatus</code> is forced to follow <code>Status</code>, so the POI is never "off normal". RTN never touches it and the solver never plans to close it.</td></tr>
+<tr><td><code>ClosePermissive</code></td><td>The DG's own "allowed to close" state. Adapter: if the point is not mapped it follows <code>Status</code>. 105.0.2 adds <code>Normal_ClosePermissive</code> (default TRUE) to invert its polarity.</td></tr>
+<tr><td><code>Fault</code></td><td>Fault indication at the POI. Counts in fault detection like any recloser's fault (see the callout below). Adapter: latched internally for 2 min unless <code>LatchFaultAtDevice</code>.</td></tr>
+<tr><td><code>Lockout</code></td><td>Adapter derives it: <code>NOT Status AND FaultLatch</code>. A POI that is open with its fault latched counts as locked out.</td></tr>
+<tr><td><code>OutOfService</code></td><td>Closed and OOS = bypassed (a piece of wire). Open and OOS = out of service. Either way the DG controls stop.</td></tr>
+<tr><td><code>OpenControlAvailable</code></td><td>Adapter: <code>(Status OR ClosePermissive) AND</code> the Open point is mapped. Without it the closed POI is inhibited and can't be tripped.</td></tr>
+<tr><td><code>EnableCloseControlAvailable</code></td><td>Adapter: <code>NOT ClosePermissive AND</code> both the EnableClose command and the ClosePermissive status are mapped. Without it the open POI is inhibited.</td></tr>
+<tr><td><code>CurrentA/B/C</code>, <code>RealPower</code>, <code>ReactivePower</code></td><td>Metering at the POI. Real power gives the direction of current (export or import). Adapter: an unmapped power point is set to −1, which means "exporting".</td></tr>
+<tr><td><code>Circuit[1..4]</code> (Adapter <code>InitCircuitPermissives</code>)</td><td>The circuits the DG may be connected to. Each entry is a circuit <b>ID</b>, the value of <code>DA_FDR.ID</code> / <code>DA_CIRCUIT.ID</code>. That is the circuit's SOURCE equipment index, not a feeder number or a name. The settings audit prints it as the source's name. All four zero = any circuit.</td></tr>
+<tr><td><code>RideThrough</code></td><td>Bit field: Fault (1), Isolation (2), CloseTransition (4). All = 7, None = 0 (default). Adapter: device definition default, SCADA-settable, retained across restarts.</td></tr>
+</table></div>
+<div class="callout interp"><b>Interpretation</b> Map <code>Fault</code> only for faults inside the DG or its interconnection. The POI sits on a branch of the feeder, and the fault locator puts the fault below the deepest device that saw it. If the DG relay asserts its fault point for its own contribution to a feeder fault, the POI becomes that deepest device. The DAC then places the fault inside the DG, treats the upstream lockout as miscoordination and may reclose it into the real fault.</div>
+
+<h2 id="dg-where">Which circuit is the DG on?</h2>
+<p><code>mDgIsConnectable</code> starts at the POI's feeder-side node and walks outward through every piece of equipment with continuity. It does not pass through a SOURCE, but it records each one it reaches. <span class="src">ExternalHelpers/DG/Equip/mDgIsConnectable</span></p>
 <ul>
-<li><code>Circuit[1..4]</code>: the source (circuit) IDs the DG may be connected to. All zero = any circuit, and no pre-close check.</li>
-<li><code>RideThrough</code> bits: Fault (1), Isolation (2), CloseTransition (4), All (7), None (0, default).</li>
-<li>Controls only act when AR is enabled, the DG is in service and not abnormal, and it has been seen connected to a source at least once since boot (and its feeder is not excluded). Trips need <code>OpenControlAvailable</code>; close permissive needs <code>EnableCloseControlAvailable</code> and is only sent while <code>ClosePermissive</code> feedback is FALSE.</li>
-<li><b>Pre-close check</b> <span class="src">ExecuteSolution/CommandChecks/class_CheckSettings</span> <span class="src">Shared/DG/checkDg</span>: it runs in the same walk as the settings-group check (from the restoring source through closed equipment and the switch to close, skipping devices selected to open). It applies only when the DG has a non-zero <code>Circuit</code> entry, <code>OpenControlAvailable</code> is TRUE and control is not inhibited. The open goes out through the normal block conditions, so it still needs AR enabled, the DG in service and not abnormal, and a source seen since boot. The request (<code>Dg.Control</code>) is cleared every scan, so the hold lasts only while the check keeps failing.</li>
-<li>Because the DG hold is part of the settings-group check, a close held by DG reports as a settings-group wait in execution diagnostics.</li>
-<li>Adapter <code>Normal_ClosePermissive</code> (device definition, default TRUE): polarity of the <code>ClosePermissive</code> point. FALSE inverts it.</li>
-<li>The trip timer is held reset while a DAC connector on the DG's source path is showing its solution-phase model of the remote source instead of the real status (<code>CON.StatusOverridden</code>). This stops DG tripping on the model change during collaboration.</li>
-<li>The 5 s flicker delay drops to 0 when the DG is fed through a DAC connector (held 5 s).</li>
-<li>Outputs: <code>Open</code>, <code>EnableClose</code>, <code>Islanded</code>, <code>DisallowedCircuit</code>. The open in progress is reported to the execution engine (<code>LogicOpenInProgress</code>).</li>
+<li>The walk starts on the feeder side, so the POI's own state does not matter. An open POI still reports where it <i>would</i> connect. <code>DisallowedCircuit</code> can be TRUE with the POI open.</li>
+<li>Each source found is compared with the <code>Circuit</code> list. It is either valid (listed) or invalid (not listed). With an all-zero list every source is valid and none is invalid.</li>
+<li>For each source found it also notes: that source's feeder has a latched fault (<code>SourceFaulted</code>), the feeder is excluded or unarmed (<code>FeederExcluded</code>), the source is a DAC connector (<code>SourceIsConnector</code>).</li>
+<li>If no source is found, the fault status is taken from the feeder the POI node last belonged to.</li>
+</ul>
+<div class="tw"><table>
+<tr><th>Sources reached</th><th>Valid</th><th>Invalid</th><th>Outputs</th><th>Meaning</th></tr>
+<tr><td>none</td><td>—</td><td>—</td><td><code>Islanded</code></td><td>Feeder side is cut off from every source (breaker or recloser upstream open).</td></tr>
+<tr><td>only listed circuits</td><td>yes</td><td>no</td><td>—</td><td>Normal. Eligible for close permissive.</td></tr>
+<tr><td>only unlisted circuits</td><td>no</td><td>yes</td><td><code>DisallowedCircuit</code></td><td>Transferred to a circuit it may not run on.</td></tr>
+<tr><td>listed and unlisted together</td><td>yes</td><td>yes</td><td><code>DisallowedCircuit</code></td><td>Paralleled, normally a closed-transition transfer in progress.</td></tr>
+</table></div>
+
+<h2 id="dg-trip">Trip logic</h2>
+<p>Checked in this order each scan. The first condition that is true starts the trip timer. <span class="src">OBJ/DA_DG_UNIT</span></p>
+<div class="tw"><table>
+<tr><th>#</th><th>Condition</th><th>Exempted by</th></tr>
+<tr><td>1</td><td>A feeder reached from the POI has <code>Fault.Latched</code></td><td><code>RideThrough.Fault</code></td></tr>
+<tr><td>2</td><td>No source reached (islanded)</td><td><code>RideThrough.Isolation</code></td></tr>
+<tr><td>3</td><td>Valid and invalid sources both reached (paralleled)</td><td><code>RideThrough.CloseTransition</code></td></tr>
+<tr><td>4</td><td>Only invalid sources reached</td><td>nothing</td></tr>
+</table></div>
+<ul>
+<li><b>"Fault latched" is not "permanent fault".</b> A feeder latches its fault the moment any armed device on it reports a new fault. That includes a recloser that then recloses successfully, and a fault target with nothing open. The latch holds until the fault indication clears, normally at the <code>FaultHoldTime</code> target reset about 2 minutes later. So without the Fault bit, every fault indication anywhere on the feeder trips the DG.</li>
+<li><b>Delay.</b> <code>TripDelay.PT := SEL(SourceIsConnector.Q, T#0S, DgFlickerDelayTime)</code>. <code>SEL</code> returns its second argument when the selector is FALSE. A DG on a local circuit therefore trips on the scan the condition appears. The 5 s applies while a connector source is in the walk, and <code>SourceIsConnector</code> is an off-delay, so it holds for 5 s after the connector leaves the walk. The close-permissive timer uses the same rule.</li>
+<li><b>Connector override (105.0.2).</b> During a collaboration the connector temporarily models the remote source in its planned state (<code>CON.StatusOverridden</code>). While that is true the trip timer is held reset, so the DG does not trip on a model change that has not happened in the field.</li>
+<li>The trip request opens the POI only if <code>OpenControlAvailable</code>. The open goes out through the normal command block: 5 s pulses, 2 retries 7 s apart, <code>CMD_TIMEOUT</code> after <code>UpdateTimeLimit</code>.</li>
+<li><b>The Open output does two jobs.</b> If the POI is already open but the DG still reports <code>ClosePermissive</code>, the DAC pulses Open again until the permissive drops. The DG relay is expected to treat Open as "trip and withdraw permission to close".</li>
+<li>While a trip is requested the DAC tells the execution engine an open is in progress on the POI (<code>LogicOpenInProgress</code>), so nearby switching waits for it.</li>
+</ul>
+<div class="warn"><b>Code caveat</b> The name <code>DgFlickerDelayTime</code> suggests a general 5 s filter. The code applies it only to connector-fed DG. Earlier versions of this page said the opposite. If you expected a 5 s ride-through for local flicker, set the <code>RideThrough</code> bits instead.</div>
+
+<h2 id="dg-permissive">Close permissive</h2>
+<ul>
+<li>Given when, and only when, no trip condition is true, at least one valid source is reached, no invalid source is reached, the feeder has no latched fault, and <code>DA_InProgress</code> is FALSE.</li>
+<li><code>DA_InProgress</code> is scheme-wide. An event or RTN on <i>any</i> feeder holds every DG's permissive, including DG on feeders that were never touched.</li>
+<li>Same delay rule as the trip: immediate on a local circuit, 5 s behind a connector.</li>
+<li>The DAC pulses <code>EnableClose</code> only while the DG reports <code>ClosePermissive</code> FALSE and <code>EnableCloseControlAvailable</code> is TRUE. Once the DG reports permissive, the DAC stops. It does not close the POI. Reconnection is the DG's own decision.</li>
+<li>No <code>EnableClose</code> while the POI carries <code>CloseOnFault</code>.</li>
+</ul>
+
+<h2 id="dg-block">When DG control is switched off</h2>
+<p>All trips and permissives stop (both requests held FALSE) while any of these is true:</p>
+<ul>
+<li>AR disabled, or outputs not yet mapped after a reset (first 5 s).</li>
+<li>The POI is out of service or bypassed, or the DG input <code>OutOfService</code> is set.</li>
+<li>The POI is abnormal: comm failure, command failure, diagnostic fail, voltage discrepancy, close-onto-fault.</li>
+<li>The DG has not seen a source since startup, controller reset or topology reset (<code>FirstSourceFound</code>). This stops a DAC that boots with stale data from tripping every DG on the system.</li>
+<li>Any feeder reached from the POI is excluded or unarmed. This also clears <code>FirstSourceFound</code>, so the DG needs to see a source again after the feeder is re-armed.</li>
+</ul>
+<div class="callout interp"><b>Interpretation</b> Disabling AR or excluding a feeder leaves the DG exactly where it is. A DG tripped by the DAC stays without permissive until AR is back, the feeder is armed again and the conditions for permissive hold.</div>
+
+<h2 id="dg-preclose">Pre-close check (105.0.2)</h2>
+<p><span class="src">ExecuteSolution/CommandChecks/class_CheckSettings</span> <span class="src">Shared/DG/checkDg</span></p>
+<ul>
+<li>Runs in the same walk as the settings-group check: from the restoring source through closed equipment and the switch to close, skipping devices selected to open.</li>
+<li>For each <b>closed</b> POI met: if its <code>Circuit</code> list has a non-zero entry, <code>OpenControlAvailable</code> is TRUE, control is not inhibited, the DG reports <code>ClosePermissive</code> TRUE and the restoring source is not in its list, the DAC sets <code>Dg.Control</code>. That opens the POI at once (no delay, no ride-through) and the close waits.</li>
+<li>The open still needs the block conditions above to be clear. <code>Dg.Control</code> is cleared every scan, so the hold lasts only while the check keeps failing.</li>
+<li>Because it shares the settings-group walk, a close held by DG is reported as a settings-group wait in execution diagnostics.</li>
+<li>105.0.1.100 has no pre-close check. The tie closes, the DG then finds itself on a disallowed circuit and trips afterwards (rule 4, no exemption).</li>
+</ul>
+
+<h2 id="dg-load">Load, margins and reports</h2>
+<ul>
+<li><b>Section load.</b> The POI is a metered device with power direction. When the DAC works out a section's load from the meters around it, DG export counts as current flowing <i>into</i> the section. The section's load is therefore its gross customer load, which is what an alternate must carry once the DG has tripped. <span class="src">Feeder/Load/mFEEDER_CalculateLoad</span></li>
+<li><b>Battery storage.</b> The sign comes from <code>RealPower</code>. Leave it unmapped and the Adapter assumes export (−1). A charging battery then looks like a generator and the section load comes out low. Map real power on any POI that can import.</li>
+<li><b>Scenario margins.</b> When the solver adds up branch currents for a planned configuration, DG_UNIT equipment is left out of the sums. Restoration is planned as if the DG is not generating (JDS-357). <span class="src">AutomaticReconfig/ActiveSolution/Parameters/class_CalcScenarioFeederParameters</span></li>
+<li><b>Post-outage report</b> is forced off whenever any <code>DA_DG_UNIT</code> exists (<code>g_DgUsed</code>).</li>
 <li><code>DA_DG_CURTAILMENT</code> (trip DG when POI export falls below a threshold) is marked obsolete in this build: "Needs updates before deployment".</li>
 </ul>
+
+<h2 id="dg-ride">Choosing RideThrough</h2>
+<div class="tw"><table>
+<tr><th>Setting</th><th>Fault anywhere on feeder</th><th>Upstream device opens (islanded)</th><th>Closed-transition transfer or RTN</th><th>Ends up on an unlisted circuit</th></tr>
+<tr><td>None (0)</td><td>Trip</td><td>Trip</td><td>Trip if the other side is unlisted</td><td>Trip</td></tr>
+<tr><td>Fault (1)</td><td>Stay</td><td>Trip</td><td>Trip if unlisted</td><td>Trip</td></tr>
+<tr><td>Fault + Isolation (3)</td><td>Stay</td><td>Stay (the DG's own anti-islanding must act)</td><td>Trip if unlisted</td><td>Trip</td></tr>
+<tr><td>All (7)</td><td>Stay</td><td>Stay</td><td>Stay</td><td>Trip</td></tr>
+</table></div>
+<p class="muted">"Stay" means the DAC does not trip the POI. The DG's own protection still acts on its own settings.</p>
+
+<h2 id="dg-examples">Worked examples</h2>
+<div class="flow">  SUB A ──[BKR-A]── R1 ──┬── R2 ──── R3 ──── (T1 open) ──── SUB B
+                         │          │
+                      R5 (branch)  DG1 POI   Circuit = {A}   (A = DA_FDR_A.ID)
+  Adapter defaults. DG1 local, no connector. Feeder B armed and healthy.</div>
+
+<div class="scen"><h3>1. Temporary fault on another branch, RideThrough None</h3><div class="b">
+<p>R5 sees a fault, trips and recloses successfully at t = 2 s.</p>
+<p><b>DAC:</b> At t ≈ 0 R5's fault latches feeder A's fault. DG1 is on feeder A, so condition 1 is true and the POI is opened on that scan. R5 opened with fault, so the feeder also goes to UPDATE and ANALYZE, and <code>DA_InProgress</code> is TRUE. No lockout is ever found. At about t = 122 s the DAC resets R5's targets, the feeder fault unlatches, ANALYZE ends and <code>DA_InProgress</code> drops. On that scan DG1 is on an allowed circuit with no fault, so <code>EnableClose</code> pulses until DG1 reports permissive.</p>
+<p class="why">Result: DG1 is off for about two minutes plus its own reconnect time, for a fault it had nothing to do with. With <code>RideThrough</code> Fault it would not have tripped.</p></div></div>
+
+<div class="scen"><h3>2. Permanent fault R1–R2, DG1 restored from feeder B</h3><div class="b">
+<p>The fault is between R1 and R2. R1 locks out at t = 27 s. R2 is opened at confirmation, then T1 closes from B.</p>
+<p><b>RideThrough None:</b> DG1 tripped at t ≈ 0 (fault latched). When T1 closes, DG1's feeder side is fed by B, which is not in its list. <code>DisallowedCircuit</code> goes TRUE and the DAC keeps DG1 without permissive. If DG1 still reports permissive, Open is pulsed until it drops.</p>
+<p><b>RideThrough Fault + Isolation, 105.0.2:</b> DG1 stayed connected through the fault (its own anti-islanding may still have stopped it). Before closing T1 the pre-close walk from B reaches DG1's closed POI. B is not listed and permissive is TRUE, so the POI is opened now and T1 waits for it. Diagnostics show a settings-group wait at T1.</p>
+<p><b>Same, 105.0.1.100:</b> T1 closes with the POI still closed. DG1 is now fed only by B (condition 4) and is tripped on the next scan.</p></div></div>
+
+<div class="scen"><h3>3. Circuit = {A, B}, then return to normal</h3><div class="b">
+<p>Same fault. DG1 may run on either feeder.</p>
+<p><b>DAC:</b> After T1 closes, DG1 is on a listed circuit, but the permissive waits until the whole sequence ends (<code>DA_InProgress</code> FALSE). Later the operator requests RTN. Closed transition closes R2 while T1 is still closed, so A and B are paralleled for a moment. Both are listed, so nothing is invalid and DG1 is not tripped. If only A were listed, the parallel would be condition 3 and DG1 would trip unless <code>RideThrough</code> CloseTransition is set.</p></div></div>
+
+<div class="scen"><h3>4. DG behind a DAC connector</h3><div class="b">
+<p>DG1's section is restored by a neighbouring DAC through a connector.</p>
+<p><b>DAC:</b> The source in the walk is the connector's modelled source, so both timers use the 5 s delay. During the collaboration the connector shows its planned model of the remote switches. In 105.0.2 that override holds the trip timer reset. When the collaboration ends and the real status returns, the 5 s delay is still in force for another 5 s, which filters the change-over.</p></div></div>
+
+<div class="scen"><h3>5. Fault inside the DG</h3><div class="b">
+<p>DG1's relay asserts its fault point and opens the POI.</p>
+<p><b>DAC (Adapter):</b> The POI is open with its fault latched, so the Adapter reports it locked out. The fault at the POI latches feeder A's fault, and the POI opening with fault is a new trip. The DAC confirms a permanent fault located below the POI. There is nothing to isolate or restore beyond it, so the reconfiguration completes empty. Meanwhile every other DG on feeder A without the Fault bit is tripped, because feeder A has a latched fault. They get permissive again once the fault is reset and the sequence has ended.</p></div></div>
+
+<div class="scen"><h3>6. Mapping mistakes that look like DAC faults</h3><div class="b">
+<p><b>ClosePermissive not mapped:</b> it follows <code>Status</code>, and <code>EnableCloseControlAvailable</code> is FALSE. An open POI is inhibited and never gets <code>EnableClose</code>.</p>
+<p><b>Circuit entered as a feeder number:</b> the number is compared with source equipment indexes. It rarely matches, so the DG reads <code>DisallowedCircuit</code> on its own normal feeder and is tripped as soon as AR is enabled.</p>
+<p><b>Open command not mapped:</b> <code>OpenControlAvailable</code> is FALSE. The closed POI is inhibited, the DAC can't trip it, and the pre-close check skips it.</p></div></div>
+
 <p class="srcs"><span class="src">OBJ/DA_DG_UNIT</span> <span class="src">ExternalHelpers/DG/Equip/mDgIsConnectable</span> <span class="src">Shared/DG/checkDg</span> <span class="src">ADP/DA_DG</span> <span class="src">OBJ/DA_DG_CURTAILMENT</span></p>
 </body>
 </html>

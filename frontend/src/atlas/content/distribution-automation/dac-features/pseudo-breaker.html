@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pseudo Breakers</title>
+<meta name="atlas-order" content="15">
+<meta name="atlas-tags" content="DAC,Pseudo breaker,DA_PSEUDO_BKR,DA_FDR_PSEUDO_BKR,LockoutPeriod,Breaker zone,Miscoordination,Loss of source,Worked example">
+<style>
+  body { font-family: ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13.5px; line-height: 1.6; color: #1a1a22; background: #fff; max-width: 800px; margin: 0 auto; padding: 32px; }
+  code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 0.9em; background: #f2f3f5; border-radius: 3px; padding: 0 3px; word-break: break-word; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; color: #6e7180; font-weight: 600; border-bottom: 1px solid #e5e7eb; padding: 6px 12px 6px 0; }
+  td { vertical-align: top; border-bottom: 1px solid #eef0f2; padding: 6px 12px 6px 0; }
+  td.num, th.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td code { white-space: nowrap; }
+  .tw { overflow-x: auto; }
+  .card { border: 1px solid #e5e7eb; border-left: 3px solid var(--accent, #10a37f); border-radius: 8px; padding: 12px 16px; margin: 16px 0 20px; }
+  .card h4 { margin: 0 0 6px; }
+  .card ol, .card ul { margin: 0; padding-left: 20px; }
+  .callout, .warn { border: 1px solid #e5e7eb; border-left: 3px solid #10a37f; border-radius: 8px; padding: 10px 15px; margin: 14px 0; background: #fafbfc; }
+  .warn { border-left-color: #c58a1a; background: #fdf3e7; }
+  .callout.interp { border-left-style: dashed; border-left-color: var(--muted, #6e7180); }
+  .callout > b:first-child, .warn > b:first-child { display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted, #6e7180); margin-bottom: 2px; }
+  .warn > b:first-child { color: var(--warn-ink, #9c6d06); }
+  .src { font-family: var(--font-mono, Consolas, monospace); font-size: 11px; color: var(--muted, #6e7180); margin-left: 6px; white-space: nowrap; }
+  p.srcs .src { margin-left: 0; margin-right: 10px; }
+  .tag { font-family: var(--font-mono, Consolas, monospace); font-size: 10.5px; color: var(--muted, #6e7180); border: 1px solid var(--border, #e5e7eb); border-radius: 999px; padding: 0 6px; margin-left: 6px; white-space: nowrap; }
+  .flow { font-family: var(--font-mono, Consolas, monospace); font-size: 12px; line-height: 1.5; white-space: pre; overflow-x: auto; background: var(--bg, #fafbfc); border: 1px solid var(--border, #e5e7eb); border-radius: 8px; padding: 12px 14px; margin: 12px 0 16px; }
+  .scen { border-top: 1px solid var(--border, #e5e7eb); padding: 14px 0 4px; }
+  .scen h3 { margin: 0 0 4px; }
+  .scen .b p { margin: 4px 0 8px; }
+  .why, .muted { color: var(--muted, #6e7180); }
+  .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 20px; }
+  .two > div { min-width: 0; }
+  details.cat { border-top: 1px solid var(--border, #e5e7eb); padding: 9px 0; }
+  details.cat:last-of-type { border-bottom: 1px solid var(--border, #e5e7eb); }
+  details.cat summary { cursor: pointer; list-style: none; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+  details.cat summary::-webkit-details-marker { display: none; }
+  details.cat summary::before { content: "+"; font-family: var(--font-mono, monospace); color: var(--muted, #6e7180); width: 12px; }
+  details.cat[open] summary::before { content: "\2212"; }
+  details.cat .cnt { font-size: 12px; color: var(--muted, #6e7180); }
+  table.gl td:first-child { white-space: nowrap; font-weight: 600; }
+  .st-closed { color: var(--bad-ink, #a32d2d); font-weight: 600; }
+  .st-open { color: var(--ok-ink, #0d7f63); font-weight: 600; }
+  :target { scroll-margin-top: 16px; }
+</style>
+</head>
+<body>
+<div class="masthead">
+<h1>Pseudo breakers</h1>
+<p>A substation breaker the DAC can neither see nor control. The Adapter invents its status, fault and lockout from what the first recloser and the downstream PTs report, so that the engine can still reason about the head of the feeder.</p>
+<div class="chips"><span>§18a</span><span>DA Lib / DA Adapter 105.0.2</span><span>Code-derived</span></div>
+</div>
+<div class="card"><h4>The rules, stated plainly</h4><ol>
+<li>A pseudo breaker is never commanded, has no CT and no PT, and never has a comm alarm. Everything the engine knows about it is synthesized each scan by the Adapter.</li>
+<li>It shows <b>open</b> only when a first-level device below it (the first switch on each branch out of the breaker zone) has a fault indication and every metered point below it is dead.</li>
+<li>It shows <b>locked out</b> once that dead-with-fault picture has held for <code>LockoutPeriod</code> (45 s) without a break, while at least one first-level device is still closed. Each time voltage comes back the timer starts again.</li>
+<li>A fault the first recloser did not see (a breaker-zone fault) never trips the pseudo breaker. The DAC can only handle it as a loss of source.</li>
+<li>When the pseudo breaker locks out for a fault a first-level device also saw, the DAC cannot reclose it, so it isolates the <b>whole breaker zone</b> and restores everything beyond it from ties.</li>
+<li>Load in the breaker zone is unmetered. The solver counts it as 0.1 A, and outage reports show the zone as unknown rather than dead.</li>
+</ol></div>
+
+<h2 id="pb-model">What it is in the model</h2>
+<div class="flow">  SOURCE ──[ PB (pseudo) ]── breaker zone ──┬── R1 ── ...     first-level devices
+            inhibited, no CT/PT              ├── R1b ── ...    (first switches met on
+            status/fault/lockout synthesized └── S1 ── ...      each branch below PB)</div>
+<p>Adapter blocks: <code>DA_PSEUDO_BKR</code> on its own, or <code>DA_FDR_PSEUDO_BKR</code>, which chains a <code>DA_FDR</code> circuit and a pseudo breaker in one block. Both wrap the Lib object <code>DA_PS_BREAKER_AV_BV</code>. <span class="src">ADP/DA_PSEUDO_BKR</span> <span class="src">ADP/DA_FDR_PSEUDO_BKR</span> <span class="src">OBJ/DA_PS_BREAKER_AV_BV</span></p>
+<div class="tw"><table>
+<tr><th>Fixed by the Adapter</th><th>Effect</th></tr>
+<tr><td><code>InhibitControl</code> TRUE</td><td>Never opened, closed or given a settings-group command. Isolation searches pass through it while it is closed.</td></tr>
+<tr><td><code>VoltagePosition</code> NO_VOLTAGE, no currents</td><td>Its voltage is inferred from the PTs below it. With no CT it is not a metering point.</td></tr>
+<tr><td><code>Reclose</code> TRUE, <code>Remote</code> TRUE, no hot-line tag</td><td>It counts as a protective device with reclosing for fault confirmation. It can't be made abnormal by local/remote or tags.</td></tr>
+<tr><td><code>DeviceOnline</code> TRUE, internal watchdog +1 every 5 s</td><td>Never in comm failure. It always looks "updated" after a poll, so it never holds UPDATE.</td></tr>
+<tr><td><code>NormalStatus</code> TRUE, <code>LoadAllocation</code> 1</td><td>Normally closed. The allocation is zeroed later because the zone is unmetered (below).</td></tr>
+<tr><td><code>Capacity</code> / <code>TempCapacity</code> 1000 / 1100 A (Init defaults)</td><td>Rating of the breaker and breaker-zone line. <code>DA_FDR_PSEUDO_BKR</code> passes the same figures to its circuit.</td></tr>
+</table></div>
+<p>Compared with <code>DA_BREAKER_AV_BV</code>, the Lib pseudo breaker has no directional fault inputs, no <code>PermitLoop</code>, no underfrequency input, no spare-breaker link, no protection-failure input, and no <code>CloseOnFault</code> or <code>IncorrectSG</code> outputs. It does accept source/settings-group pairs, but the Adapter passes none, so in practice it has no settings-group behaviour.</p>
+<p><code>DA_FDR_PSEUDO_BKR</code> raises the circuit's source event from the substation data (bank lockout, bus lockout, bus breaker failure) and sets <code>IsolateBreakerZone</code> from the matching options. The pseudo breaker's own breaker-failure input is commented out. <span class="src">ADP/DA_FDR_PSEUDO_BKR.prv_Process</span></p>
+
+<h2 id="pb-synth">How status, fault and lockout are made up</h2>
+<p>Every scan <code>DA_PSEUDO_BKR.prv_StatusInputs</code> runs two walks from the pseudo breaker's B-side node, then a small timing block. <span class="src">ADP/zInternal/Functions/PseudoBreaker/fb_PseudoBreakerCheck</span> <span class="src">fb_PseudoBreakerTiming</span></p>
+<div class="tw"><table>
+<tr><th>Signal</th><th>How it is found</th></tr>
+<tr><td><code>FirstRecDownstreamStatus</code></td><td>Walk through non-switch equipment (and out-of-service-closed switches) to the first switching device on every branch. TRUE if <b>any</b> of them is closed.</td></tr>
+<tr><td><code>FirstRecDownstreamFault</code></td><td>Same walk. TRUE if any first-level device has a fault indication (<code>Fault.Raw</code>) and is online and in service.</td></tr>
+<tr><td><code>DownstreamMetering</code></td><td>Walk through everything with continuity, including closed switches. TRUE if at least one PT terminal is found on an online, healthy device.</td></tr>
+<tr><td><code>DeadVoltageIndication</code></td><td>Same walk. The <b>highest</b> level read anywhere below is taken. Dead if that level is Dead. If a first-level fault is present, Indeterminate also counts as dead (ESDA-104).</td></tr>
+</table></div>
+<div class="flow">  Status     = TRUE                         if no first-level fault, or nothing metered below
+             = NOT DeadVoltageIndication    otherwise
+
+  LockoutTimer.IN = (LockoutTimer.IN OR FirstRecDownstreamFault)
+                    AND FirstRecDownstreamStatus AND DeadVoltageIndication
+  LockoutTimer.PT = LockoutPeriod (45 s)
+
+  FaultLatch  set   on each rising edge of LockoutTimer.IN
+              reset 2 min after it was set, or 1 s after the first-level fault drops,
+                    or by the DAC's fault-target RESET
+  Lockout     = FaultLatch AND (LockoutTimer.Q OR Lockout)</div>
+<ul>
+<li>Once the timer is running, the first-level fault indication may drop without stopping it. The timer only needs a first-level device to stay closed and everything below to stay dead.</li>
+<li>Any return of voltage below drops the timer. The next dead period starts a new 45 s count and re-asserts the fault latch edge.</li>
+<li>Lockout drops with the fault latch. So the synthesized lockout lasts at most until 2 minutes after the first dead-with-fault moment.</li>
+<li>The block also computes whether the pseudo breaker's feeder has an event in progress, but the timing block does not use it.</li>
+</ul>
+
+<h2 id="pb-timing">Setting LockoutPeriod</h2>
+<ul>
+<li><b>Longer than the longest open interval</b> of the real breaker's reclosing. If the breaker recloses after the timer has already run out, the DAC has already declared lockout and started acting on a breaker that is about to come back.</li>
+<li><b>Short enough that the whole sequence fits in 2 minutes.</b> The fault latch is set at the first dead-with-fault moment and resets 2 minutes later, whatever is happening. The last trip plus <code>LockoutPeriod</code> must land inside that window, or lockout is never declared.</li>
+<li><b>The first-level fault indication must stay up</b> until lockout. If it drops for 1 s the fault latch resets and the next rising edge must come from a new dead period. Use a latched relay target, or leave <code>LatchFaultAtDevice</code> FALSE on the recloser so the Adapter holds it for 2 minutes.</li>
+</ul>
+<div class="callout interp"><b>Interpretation</b> Example: breaker recloses at 0.5 s, 15 s and 30 s, then locks out. Dead periods are short until the last trip at about 30 s. With <code>LockoutPeriod</code> 45 s the lockout appears at about 75 s and holds until about 120 s. A fourth shot at 60 s would push lockout to about 105 s. A slower curve could push it past 120 s, and the DAC would then see a pseudo breaker that tripped and never locked out.</div>
+
+<h2 id="pb-events">What the DAC does with it</h2>
+<div class="tw"><table>
+<tr><th>Field event</th><th>Pseudo breaker shows</th><th>DAC outcome</th></tr>
+<tr><td>Fault below R1. R1 trips and clears it. Breaker holds.</td><td>Closed. R1 is open, so no lockout timing.</td><td>Ordinary fault at R1.</td></tr>
+<tr><td>Fault below R1. Breaker trips first (R1 slow or failed). R1 stays closed with its target up.</td><td>Open at the first dead moment, with fault. Locked out after 45 s of continuous dead.</td><td>Miscoordination between PB and R1. With <code>EnableMiscoordinationDetection</code> (Adapter default) the fault is isolated at R1/R2 and the breaker zone is isolated at every first-level device. See the example below.</td></tr>
+<tr><td>Same, detection OFF and R1 has protection</td><td>Same</td><td>No correction. The section between PB and the fault is flagged non-restorable (miscoordination). Only load beyond the fault isolation is restored.</td></tr>
+<tr><td>Fault below R1. R1 <i>and</i> the breaker both trip.</td><td>Open (zone dead, R1 has fault) but no fault latch and no lockout, because no first-level device is closed.</td><td>R1's own lockout confirms the fault below R1. Normal isolation and restoration. PB shows closed again once the breaker recloses.</td></tr>
+<tr><td>Fault in the breaker zone. R1 sees nothing.</td><td>Closed, all the time.</td><td>No fault event. The whole feeder is dead from the source down, which is a loss of source (depth 0). See below.</td></tr>
+<tr><td>Transformer bank or bus lockout (<code>DA_FDR_PSEUDO_BKR</code>)</td><td>Whatever the voltages say</td><td>Source event. The first switching device is the pseudo breaker, which is inhibited, so the isolation passes through it and stops at the first-level devices. The breaker zone is left dead whether or not <code>IsolateBreakerZone</code> is set.</td></tr>
+<tr><td>No PT below the pseudo breaker, or every one offline</td><td>Closed, always</td><td>The pseudo breaker can never trip or lock out. Nothing at the head of the feeder is detected.</td></tr>
+<tr><td>Partial voltage below during the fault (DG, capacitor, backfeed)</td><td>Indeterminate counts as dead while a first-level fault is present</td><td>Lockout timing still works. Without a first-level fault only true Dead counts.</td></tr>
+</table></div>
+
+<h2 id="pb-misc">Why the whole breaker zone is isolated</h2>
+<p>When a locked-out device is upstream of a fault that a downstream device also saw, the DAC normally recloses it after the fault is isolated (miscoordination correction, §07). A pseudo breaker is inhibited, so it can't be put on the reclose list. Instead the fault code runs an isolation search from it. <span class="src">Feeder/Event/Fault/class_Fault.prv_ProcessFault</span> <span class="src">Feeder/Event/Helper/mAR_findIsolation</span></p>
+<ul>
+<li>The engine decides it is dealing with a pseudo breaker structurally: an inhibited device at switch depth ≤ 1 with no current and no source-side voltage. Any breaker built that way behaves the same.</li>
+<li>The search skips the pseudo breaker itself and stops at the next controllable switches on every branch. Each becomes an isolation point and, if it was closed until the event, a root to restore.</li>
+<li>These opens are not immediate. They go out during execution with the rest of the plan.</li>
+<li>Restore flags are set on the healthy section, but there is no way to re-energise the breaker zone. It stays dead until the real breaker is closed in the field.</li>
+</ul>
+<div class="callout interp"><b>Interpretation</b> The DAC does this because it can't tell whether the real breaker will reclose. Leaving the first-level devices closed would let a later manual close of the breaker pick up load the DAC has already moved to ties. The revision history notes a side effect: loads can be counted twice in the event report (ESDA-133).</div>
+
+<h2 id="pb-los">Breaker-zone faults become loss of source</h2>
+<ul>
+<li>The pseudo breaker stays closed because no first-level device saw fault. To the DAC the whole feeder has gone dead with no fault anywhere.</li>
+<li>That is the open-phase detector's loss-of-source case: the dead section starts above the first switching device. It latches after <code>EventDetectTime</code> and confirms after <code>OpenPhaseConfirmTime</code> (about 70 s with defaults), provided <code>EnableLossOfSourceDetection</code> is on and the feeder was armed for it.</li>
+<li>With <code>LossOfSourceRestoreTime</code> 0 restoration is automatic. The pseudo breaker can't be opened, so the solver splits the dead area at the first controllable switch (normally R1), opens it and closes the tie. The breaker zone, which holds the fault, stays dead. That is the right outcome, reached by a different route.</li>
+<li>The event is reported as <code>LossOfSource</code>, not <code>PermanentFault</code>. With LOS detection off, nothing happens at all.</li>
+</ul>
+
+<h2 id="pb-load">Load and reports</h2>
+<ul>
+<li>At cycle 10 and after, <code>fb_FlagCircuitZone</code> walks each feeder from its source. Equipment reached before the first current-metered device is <code>BeforeMeteringAvailable</code>, and its load allocation is set to zero. Equipment in the pseudo breaker's zone also gets <code>PseudobreakerZone</code>. <span class="src">Feeder/LoadAllocation/Checks/fb_FlagCircuitZone</span></li>
+<li>Unmetered equipment with zero allocation is given 0.1 A. The solver therefore treats the breaker zone as carrying almost no load. Load on the breaker zone itself is invisible to capacity checks.</li>
+<li>The post-outage report never reports a pseudo-breaker zone as dead. Its voltage state is shown as unknown, because the real breaker status is unknown. <span class="src">Reports/OutageTracking/CustomerOutage/fb_OutageCalculationManager</span></li>
+<li>Adapter SCADA points: Status, FaultLatch and Lockout (all synthesized), and Abnormal. Logs show them as "Calculated Field Status".</li>
+</ul>
+
+<h2 id="pb-example">Worked example: miscoordination with a pseudo breaker</h2>
+<div class="flow">  SUB A ──[PB-A]── zone ──┬── R1 ──── R2 ──── (T1 open) ──── Feeder B
+                          │       ↑ fault
+                          └── R5 ──── (T5 open) ──── Feeder C
+  Utility breaker: trips instantaneous, recloses at 0.5 s and 15 s, then locks out.
+  R1 is slower than the breaker and never trips. R1's target is latched.
+  LockoutPeriod 45 s. EnableMiscoordinationDetection TRUE. B and C healthy.</div>
+<div class="tw"><table>
+<tr><th class="num">t</th><th>Field</th><th>DAC</th></tr>
+<tr><td class="num">0</td><td>Breaker trips. Everything below goes dead.</td><td>R1 closed, R1 fault, zone dead → PB shows open with fault. Lockout timer starts. PB open with fault = new trip → feeder A to UPDATE.</td></tr>
+<tr><td class="num">0.5</td><td>Breaker recloses into the fault and trips again.</td><td>Voltage back for a moment: PB shows closed, timer drops. Dead again: timer restarts.</td></tr>
+<tr><td class="num">10</td><td>—</td><td>MinimumUpdateTime done → ANALYZE. Fault located below R1, unresolved (no lockout yet).</td></tr>
+<tr><td class="num">15</td><td>Last reclose and trip. Breaker locked out.</td><td>Timer restarts from 15 s.</td></tr>
+<tr><td class="num">60</td><td>—</td><td>45 s of continuous dead → PB lockout. Lockout latched, feeder re-polled.</td></tr>
+<tr><td class="num">≈62</td><td>—</td><td>Fault confirmed below R1. R1 and R2 are the fault isolation points and are opened now. PB locked out while R1 also saw fault → miscoordination. PB is inhibited, so the breaker-zone search adds R5 as an isolation point with a root behind it.</td></tr>
+<tr><td class="num">≈62+</td><td>R1, R2 open</td><td>Solve: close T1 (R2–T1 section from B), open R5 and close T5 (R5 branch from C). Execution opens R5, then closes the ties.</td></tr>
+<tr><td class="num">≈63</td><td>R1 target reset</td><td>As reconfiguration starts the DAC clears fault latches and pulses fault RESET. R1's fault drops, so 1 s later PB's fault latch and lockout drop and PB shows closed again over a dead zone. The event is already confirmed, so nothing changes. The zone's devices are dead and unarmed, so this does not start a loss-of-source event.</td></tr>
+</table></div>
+<p class="why">End state: fault isolated between R1 and R2, both branches restored from ties, breaker zone dead until the utility closes the real breaker. With detection OFF and R1 protective, the R1–R2 fault is still isolated and the R2–T1 section restored, but the R5 branch is not touched, because nothing is reclosed or isolated at the head.</p>
+
+<div class="warn"><b>Code caveat</b> The 2-minute fault-latch reset is fixed in <code>fb_PseudoBreakerTiming</code>. A breaker whose reclose sequence plus <code>LockoutPeriod</code> runs longer than 2 minutes never produces a pseudo-breaker lockout. The DAC then sits in ANALYZE until <code>AnalyzeTimeLimit</code> and acts on nothing at the head of the feeder.</div>
+
+<p class="srcs"><span class="src">ADP/DA_PSEUDO_BKR</span> <span class="src">ADP/DA_FDR_PSEUDO_BKR</span> <span class="src">ADP/zInternal/Functions/PseudoBreaker/*</span> <span class="src">OBJ/DA_PS_BREAKER_AV_BV</span> <span class="src">Feeder/Event/Fault/class_Fault</span> <span class="src">Feeder/LoadAllocation/Checks/fb_FlagCircuitZone</span></p>
+</body>
+</html>

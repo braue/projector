@@ -95,5 +95,31 @@
 <div class="callout interp"><b>Interpretation</b> With mode None, one abnormal device anywhere on a feeder (a single relay in local, a hot-line tag, a comm-failed switch) stops all automatic action on that feeder and removes it as a backup for its neighbours. This is the most common reason a "should have restored" event did nothing. Check <code>FeederAbnormal</code> on every feeder involved, not just the faulted one.</div>
 
 <div class="warn"><b>Code caveat</b> In <code>DA_CIRCUIT</code>, the per-circuit override of <code>DetectMiscoordination</code> reads <code>dFEEDER.Fault.DetectMiscoordination := IsolateOpenPhase = ENABLE</code>. It compares the <b>IsolateOpenPhase</b> pin, not the DetectMiscoordination pin. When the circuit's DetectMiscoordination is set to anything other than GLOBAL, the feeder's miscoordination correction follows that circuit's IsolateOpenPhase setting instead. With both left at GLOBAL (the usual case) the scheme setting is used correctly. <span class="src">OBJ/DA_CIRCUIT line ~327</span></div>
+
+<h2 id="abn-example">Worked example: one switch in local, four modes</h2>
+<div class="flow">  SUB A ──[BKR-A]── R1 ──── R2 ──── R3 ──── R4 ──── (T1 open) ──── R5 ──[BKR-B]── SUB B
+                              in local (abnormal)
+  Feeder B armed and healthy. Per-circuit modes left at GLOBAL, so the scheme mode applies.</div>
+<p><b>Case 1. Fault between R3 and R4.</b> R3 locks out. R2 is upstream of the fault and never loses power.</p>
+<div class="tw"><table>
+<tr><th>Mode</th><th>Result</th></tr>
+<tr><td>None</td><td>Feeder A is abnormal because R2 is in its topology. No immediate isolation, no restoration. R4 stays closed, everything past R3 stays dead.</td></tr>
+<tr><td>Isolate / RestoreUpstream / RestoreAround</td><td>R2 did not lose power, so there is nothing to isolate around it. The fault is handled normally: R4 opens, T1 closes from B. The abnormal device only mattered under None.</td></tr>
+</table></div>
+<p><b>Case 2. Fault between R1 and R2.</b> R1 locks out. R2 loses power.</p>
+<div class="tw"><table>
+<tr><th>Mode</th><th>Opened</th><th>Restored</th></tr>
+<tr><td>None</td><td>Nothing</td><td>Nothing. All of feeder A below R1 stays dead.</td></tr>
+<tr><td>Isolate</td><td>R3: R2 can't be operated, so the fault zone and the abnormal zone both extend to R3.</td><td>Nothing. The abnormal feeder may isolate but not restore.</td></tr>
+<tr><td>RestoreUpstream</td><td>R3</td><td>Only the source side of R2, which here is the faulted section. In effect nothing.</td></tr>
+<tr><td>RestoreAround</td><td>R3</td><td>R3–T1 from B. The section R2–R3 stays dead and is reported as abnormal-isolate (extended outage).</td></tr>
+</table></div>
+<p><b>Case 3. R5 on feeder B has a hot-line tag. Fault on A between R3 and R4, no abnormal device on A.</b></p>
+<div class="tw"><table>
+<tr><th>Mode</th><th>Result</th></tr>
+<tr><td>None</td><td>A isolates the fault normally (R4 opens). B is abnormal, so it is not available as an alternate. The tie candidate is rejected with <code>Any Abnormal Equipment</code>. A's load beyond R4 stays dead.</td></tr>
+<tr><td>Any other mode</td><td>B is available. The abnormal-equipment path reason only applies under None, so T1 can be closed with R5 tagged on B. Check the mode before relying on a tag to keep a feeder out of use.</td></tr>
+</table></div>
+<div class="callout interp"><b>Interpretation</b> The mode is taken from the feeders on both sides of the abnormal device, using the more restrictive one. Setting RestoreAround on one circuit is not enough if its neighbour at the abnormal device is left at None.</div>
 </body>
 </html>
