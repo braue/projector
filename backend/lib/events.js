@@ -7,7 +7,6 @@
 //   job-removed   { id }               dismissed or aged out
 //   tree          { project }          that project's files changed on disk
 //   projects      {}                   a project was created/renamed/deleted
-//   index         { project, reading, ocr, files }  text-index progress
 //
 // A reconnecting window gets the `jobs` snapshot again and re-reads anything
 // it shows, so a missed event never leaves it stale.

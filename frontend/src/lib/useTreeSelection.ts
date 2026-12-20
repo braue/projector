@@ -1,27 +1,28 @@
-// What the tree has picked: the SELECTED path (the one the right pane shows —
-// a live entry or an archived version), rows HELD alongside it with
+// What the tree has picked: the SELECTED path (the highlighted row — a live
+// entry, an archived version, or a folder) and rows HELD alongside it with
 // ctrl/shift+click (bulk actions act on all of them; two of one kind offer
-// Compare), and — only once asked for from the context menu — the COMPARE
-// pair being viewed. A plain click is a fresh single selection: anything
-// held and any open comparison follow the click away.
+// Compare). A plain click is a fresh single selection: anything held follows
+// the click away.
+//
+// What the editor area SHOWS is not this: that is the open tabs
+// (lib/useEditorTabs.ts). Opening a file from the tree opens a tab for it,
+// and switching tabs moves the tree's selection to the tab's file, the way an
+// IDE's explorer follows the active editor.
 
 import { useCallback, useState } from 'react'
 
 export function useTreeSelection() {
   const [selected, setSelected] = useState<string | null>(null)
   const [held, setHeld] = useState<string[]>([])
-  const [comparePair, setComparePair] = useState<{ original: string; updated: string } | null>(null)
 
   const select = useCallback((path: string | null) => {
     setSelected(path)
     setHeld([])
-    setComparePair(null)
   }, [])
 
   // Ctrl/cmd-click: hold (or let go of) one more row. Letting go of the
-  // selected row itself hands the right pane to the next held one.
+  // selected row itself hands the selection to the next held one.
   const toggleHeld = useCallback((path: string) => {
-    setComparePair(null)
     if (path === selected) {
       setSelected(held[0] ?? null)
       setHeld(held.slice(1))
@@ -36,18 +37,8 @@ export function useTreeSelection() {
 
   // Shift-click: hold exactly this range alongside the selection.
   const holdRange = useCallback((paths: string[]) => {
-    setComparePair(null)
     setHeld(paths.filter((p) => p !== selected))
   }, [selected])
 
-  const compare = useCallback((original: string, updated: string) => {
-    setComparePair({ original, updated })
-  }, [])
-
-  return {
-    selected, held, comparePair,
-    select, toggleHeld, holdRange, compare,
-    swapCompare: () => setComparePair((pair) => pair && { original: pair.updated, updated: pair.original }),
-    clearCompare: () => setComparePair(null),
-  }
+  return { selected, held, select, toggleHeld, holdRange }
 }

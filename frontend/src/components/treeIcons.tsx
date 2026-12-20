@@ -1,3 +1,6 @@
+import { isTextFile } from '../lib/fileNodes'
+import type { ArtifactKindName } from '../types'
+
 // Stroke icons for the tree rows (lucide outlines), sized and colored by the
 // .tree-icon / .tree-chevron CSS. App-specific row decoration, not a ui.tsx
 // primitive — the tree rows are LAYOUT, like FileTree's category glyphs.
@@ -51,3 +54,41 @@ export const NoteIcon = () =>
       <path d="M16 17H8" />
     </>,
   )
+
+/** A settings artifact's icon: the page with slider marks, tinted by its
+ *  kind (.kind-* colours), so it holds the same 15px slot as every other
+ *  row's icon and the names stay in one column. */
+export const ArtifactIcon = ({ kind }: { kind: ArtifactKindName }) =>
+  icon(
+    <>
+      <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+      <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+      <path d="M8 12h8" />
+      <path d="M10 11v2" />
+      <path d="M8 17h8" />
+      <path d="M14 16v2" />
+    </>,
+    `tree-icon kind-${kind}`,
+  )
+
+/** The short label each settings kind wears: a tag after the name in the
+ *  tree. */
+export const KIND_LABEL: Record<ArtifactKindName, string> = {
+  rtac: 'RTAC',
+  rdb: 'RDB',
+  scd: 'SCD',
+  sw: 'SW',
+}
+
+/** What a file row (or an editor tab, or a palette entry) leads with: the
+ *  tinted settings page for an artifact, the note glyph for text, the plain
+ *  page otherwise. */
+export function LeafGlyph({ name, kind }: { name: string; kind: ArtifactKindName | null }) {
+  if (kind) return <ArtifactIcon kind={kind} />
+  return isTextFile(name) ? <NoteIcon /> : <FileIcon />
+}
+
+/** The kind's label as a tag after a tree row's name. */
+export const KindTag = ({ kind }: { kind: ArtifactKindName }) => (
+  <span className={`kind-tag kind-${kind}`}>{KIND_LABEL[kind]}</span>
+)

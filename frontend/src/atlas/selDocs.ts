@@ -74,7 +74,6 @@ export async function selText(query: string, folder?: string | null): Promise<Se
 
 /** Short names for the scope row; an unknown folder shows as itself. */
 const FOLDER_SHORT: Record<string, string> = {
-  'Application Guides': 'App guides',
   'Instruction Manuals': 'Manuals',
   'Data Sheets': 'Data sheets',
   'Ordering Information': 'Ordering',

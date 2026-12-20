@@ -1,10 +1,8 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
-  fetchFileParts,
   fetchFileView,
   fileBytesUrl,
-  openFileEntry,
   openInnerFile,
   searchPdfFile,
 } from '../api'
@@ -13,12 +11,14 @@ import { formatOf, type FileFormat } from '../lib/fileNodes'
 import { formatSize } from '../lib/format'
 import { useDebounced } from '../lib/useDebounced'
 import { useFetch } from '../lib/useFetch'
-import type { FileParts, FileViewModel, InnerChain, PdfMatch, SheetModel } from '../types'
+import type { FileViewModel, InnerChain, PdfMatch, SheetModel } from '../types'
 import { FindBar, useFindInPage } from './FindBar'
+import type { PdfTarget } from './PdfPages'
+import { PdfPages } from './PdfView'
+import { RtacTestBar, isRtacTestPlan } from './RtacTestBar'
 import { BackButton, Button } from './ui'
 
-// The in-app viewers for plain files: images (with the text OCR read off
-// them), workbooks and CSV as a grid, Word documents as HTML, decks as their
+// The in-app viewers for plain files: images, workbooks and CSV as a grid, Word documents as HTML, decks as their
 // slides, email with its attachments, zip archives as a browsable listing,
 // and JSON/XML as text. The backend does the reading (GET /files/view); this
 // is only drawing.
@@ -27,10 +27,6 @@ import { BackButton, Button } from './ui'
 // view one level down, addressed by its `inner` chain from the tree entry.
 // Nested views render inside the parent's find root, so one Ctrl+F covers
 // everything on screen.
-//
-// `seed` (a content hit clicked in the tree) opens find on its term, and its
-// `where` ("Sheet2 · row 40", "drawings.zip › one-line.pdf · p. 2") picks the
-// sheet, entry or attachment the hit is in.
 
 /** The formats this pane draws (txt/md have the editor, PDF its own viewer). */
 export function hasFileView(name: string): boolean {
@@ -42,54 +38,27 @@ export function hasFileView(name: string): boolean {
  *  PDF inside a zip or an email renders in Chromium's viewer). */
 const FindTerm = createContext('')
 
-export interface FindSeed {
-  term: string
-  where: string
-}
-
-/** The part of a hit's `where` inside the step named `label`, or null. */
-function within(where: string, label: string): string | null {
-  if (where === label) return ''
-  if (where.startsWith(`${label} › `)) return where.slice(label.length + 3)
-  if (where.startsWith(`${label} · `)) return where.slice(label.length + 3)
-  return null
-}
-
 export function FileView({
   project,
   path,
   name,
-  seed = null,
+  onOpenFile,
 }: {
   project: string
   path: string
   name: string
-  seed?: FindSeed | null
+  /** Open another project file (an RTAC test plan's report). */
+  onOpenFile?: (path: string) => void
 }) {
   // The find root is whatever the body says it is: a div for most views, the
   // message frame's document for an HTML email.
   const [root, setRoot] = useState<HTMLElement | null>(null)
   const getRoot = useCallback(() => root, [root])
-  const find = useFindInPage({ getRoot, epoch: root ? 1 : 0, seed: seed?.term ?? '' })
-  const [error, setError] = useState<string | null>(null)
+  const find = useFindInPage({ getRoot, epoch: root ? 1 : 0 })
 
   return (
     <main className="preview file-view">
-      <header className="preview-header">
-        <div className="preview-title-row">
-          <h2>{name}</h2>
-          <Button
-            className="file-view-open"
-            onClick={() => openFileEntry(project, path).catch((err) => setError(errorMessage(err)))}
-          >
-            Open
-          </Button>
-        </div>
-        <div className="preview-subtitle">
-          <span className="mono">{path}</span>
-          {error && <span className="list-error-text"> {error}</span>}
-        </div>
-      </header>
+      {isRtacTestPlan(name) && <RtacTestBar project={project} path={path} onOpenFile={onOpenFile} />}
       {find.open && (
         <FindBar
           inputRef={find.inputRef}
@@ -107,7 +76,6 @@ export function FileView({
           path={path}
           inner={[]}
           name={name}
-          where={seed?.where ?? ''}
           setRoot={setRoot}
         />
       </FindTerm.Provider>
@@ -121,20 +89,18 @@ function FileBody({
   path,
   inner,
   name,
-  where,
   setRoot,
 }: {
   project: string
   path: string
   inner: InnerChain
   name: string
-  where: string
   /** Set by the outermost body only; nested bodies sit inside its root. */
   setRoot?: (el: HTMLElement | null) => void
 }) {
   const format = formatOf(name)
   const innerKey = JSON.stringify(inner)
-  const needsModel = format !== null && format !== 'image' && format !== 'pdf' && format !== 'text'
+  const needsModel = format !== null && format !== 'image' && format !== 'pdf' && format !== 'html'
   const { data: model, error } = useFetch(
     needsModel ? () => fetchFileView(project, path, inner) : null,
     [project, path, innerKey, needsModel],
@@ -142,7 +108,12 @@ function FileBody({
   const ref = useCallback((el: HTMLDivElement | null) => setRoot?.(el), [setRoot])
 
   if (format === 'pdf') {
-    return inner.length ? <InnerPdf project={project} path={path} inner={inner} name={name} /> : null
+    return inner.length ? <InnerPdf project={project} path={path} inner={inner} /> : null
+  }
+  if (format === 'html') {
+    // A saved page (an RTAC test report): drawn as itself, sandboxed — no
+    // scripts, no access to the app — so any HTML file is safe to preview.
+    return <iframe className="html-frame" sandbox="" title={name} src={fileBytesUrl(project, path, inner)} />
   }
   if (format === 'image') {
     return (
@@ -151,15 +122,8 @@ function FileBody({
       </div>
     )
   }
-  if (format === 'text') {
-    return (
-      <div className="file-body" ref={ref}>
-        <TextBody project={project} path={path} inner={inner} />
-      </div>
-    )
-  }
   if (model?.format === 'mail') {
-    return <MailBody project={project} path={path} inner={inner} model={model} where={where} setRoot={setRoot} />
+    return <MailBody project={project} path={path} inner={inner} model={model} setRoot={setRoot} />
   }
   return (
     <div className="file-body" ref={ref}>
@@ -168,7 +132,7 @@ function FileBody({
       ) : !model ? (
         <div className="pane-message">Reading…</div>
       ) : (
-        <ModelBody project={project} path={path} inner={inner} model={model} where={where} format={format} />
+        <ModelBody project={project} path={path} inner={inner} model={model} format={format} />
       )}
     </div>
   )
@@ -179,19 +143,17 @@ function ModelBody({
   path,
   inner,
   model,
-  where,
   format,
 }: {
   project: string
   path: string
   inner: InnerChain
   model: FileViewModel
-  where: string
   format: FileFormat | null
 }) {
   switch (model.format) {
     case 'sheet':
-      return <SheetBody sheets={model.sheets} where={where} csv={format === 'csv'} />
+      return <SheetBody sheets={model.sheets} csv={format === 'csv'} />
     case 'doc':
       return <DocBody html={model.html} />
     case 'slides':
@@ -218,7 +180,7 @@ function ModelBody({
         </div>
       )
     case 'zip':
-      return <ZipBody project={project} path={path} inner={inner} entries={model.entries} where={where} />
+      return <ZipBody project={project} path={path} inner={inner} entries={model.entries} />
     case 'code':
       return <pre className="code-body">{model.text}</pre>
     default:
@@ -228,36 +190,8 @@ function ModelBody({
 
 // --- images -----------------------------------------------------------------------
 
-function useParts(project: string, path: string, inner: InnerChain) {
-  const innerKey = JSON.stringify(inner)
-  const [parts, setParts] = useState<FileParts | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    let live = true
-    let timer = 0
-    const load = () => {
-      fetchFileParts(project, path, inner)
-        .then((read) => {
-          if (!live) return
-          setParts(read)
-          // OCR runs in the background; look again until it has.
-          if (read.ocr === 'pending') timer = window.setTimeout(load, 2000)
-        })
-        .catch((err) => live && setError(errorMessage(err)))
-    }
-    load()
-    return () => {
-      live = false
-      window.clearTimeout(timer)
-    }
-  }, [project, path, innerKey])
-  return { parts, error }
-}
-
 function ImageBody({ project, path, inner, name }: { project: string; path: string; inner: InnerChain; name: string }) {
   const [fit, setFit] = useState(true)
-  const { parts, error } = useParts(project, path, inner)
-  const text = parts?.parts.map((p) => p.text).join('\n') ?? ''
   return (
     <div className="image-body">
       <div className={fit ? 'image-stage fit' : 'image-stage'}>
@@ -268,35 +202,16 @@ function ImageBody({ project, path, inner, name }: { project: string; path: stri
           title={fit ? 'Actual size' : 'Fit'}
         />
       </div>
-      <div className="image-text">
-        <div className="image-text-head">Text</div>
-        {error ? (
-          <div className="pane-message">{error}</div>
-        ) : !parts || parts.ocr === 'pending' ? (
-          <div className="pane-message">Reading…</div>
-        ) : text ? (
-          <pre className="code-body plain">{text}</pre>
-        ) : (
-          <div className="pane-message">None.</div>
-        )}
-      </div>
     </div>
   )
 }
 
-function TextBody({ project, path, inner }: { project: string; path: string; inner: InnerChain }) {
-  const { parts, error } = useParts(project, path, inner)
-  if (error) return <div className="pane-message">{error}</div>
-  if (!parts) return <div className="pane-message">Reading…</div>
-  return <pre className="code-body">{parts.parts.map((p) => p.text).join('\n')}</pre>
-}
-
-/** A PDF inside a container: Chromium's viewer, with the find bar's term
+/** A PDF inside a container: the app's PDF viewer, with the find bar's term
  *  answered as page hits (the same way PdfView does it for tree entries). */
-function InnerPdf({ project, path, inner, name }: { project: string; path: string; inner: InnerChain; name: string }) {
+function InnerPdf({ project, path, inner }: { project: string; path: string; inner: InnerChain }) {
   const term = useDebounced(useContext(FindTerm), 220)
   const [matches, setMatches] = useState<PdfMatch[]>([])
-  const [page, setPage] = useState<number | null>(null)
+  const [target, setTarget] = useState<PdfTarget | null>(null)
   const innerKey = JSON.stringify(inner)
   useEffect(() => {
     if (!term) {
@@ -308,14 +223,14 @@ function InnerPdf({ project, path, inner, name }: { project: string; path: strin
       .then((result) => {
         if (!live) return
         setMatches(result.matches)
-        if (result.matches.length) setPage(result.matches[0].page)
+        if (result.matches.length) setTarget((t) => ({ page: result.matches[0].page, seq: (t?.seq ?? 0) + 1 }))
       })
       .catch(() => live && setMatches([]))
     return () => {
       live = false
     }
   }, [project, path, innerKey, term])
-  const src = `${fileBytesUrl(project, path, inner)}${page ? `#page=${page}` : ''}`
+  const src = fileBytesUrl(project, path, inner)
   return (
     <div className="file-body inner-pdf">
       {matches.length > 0 && (
@@ -323,8 +238,8 @@ function InnerPdf({ project, path, inner, name }: { project: string; path: strin
           {matches.map((hit, index) => (
             <button
               key={`${hit.page}:${index}`}
-              className={hit.page === page ? 'find-hit-row on' : 'find-hit-row'}
-              onClick={() => setPage(hit.page)}
+              className={hit.page === target?.page ? 'find-hit-row on' : 'find-hit-row'}
+              onClick={() => setTarget((t) => ({ page: hit.page, seq: (t?.seq ?? 0) + 1 }))}
             >
               <span className="find-hit-page">p. {hit.page}</span>
               <span className="find-hit-text">{hit.before}<mark>{hit.match}</mark>{hit.after}</span>
@@ -332,7 +247,7 @@ function InnerPdf({ project, path, inner, name }: { project: string; path: strin
           ))}
         </div>
       )}
-      <iframe key={src} className="pdf-frame" title={name} src={src} />
+      <PdfPages key={src} url={src} target={target} highlight={term} />
     </div>
   )
 }
@@ -345,9 +260,8 @@ function colLetters(index: number): string {
   return s
 }
 
-function SheetBody({ sheets, where, csv }: { sheets: SheetModel[]; where: string; csv: boolean }) {
-  const initial = Math.max(0, sheets.findIndex((s) => where.startsWith(`${s.name} · `)))
-  const [at, setAt] = useState(initial)
+function SheetBody({ sheets, csv }: { sheets: SheetModel[]; csv: boolean }) {
+  const [at, setAt] = useState(0)
   const sheet = sheets[Math.min(at, sheets.length - 1)]
   if (!sheet) return <div className="pane-message">Empty.</div>
   return (
@@ -685,19 +599,15 @@ function MailBody({
   path,
   inner,
   model,
-  where,
   setRoot,
 }: {
   project: string
   path: string
   inner: InnerChain
   model: Extract<FileViewModel, { format: 'mail' }>
-  where: string
   setRoot?: (el: HTMLElement | null) => void
 }) {
-  // A hit inside an attachment opens that attachment.
-  const seeded = model.attachments.find((a) => within(where, a.label) !== null) ?? null
-  const [open, setOpen] = useState<number | null>(seeded?.index ?? null)
+  const [open, setOpen] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const frame = useRef<HTMLIFrameElement>(null)
   const divRef = useCallback((el: HTMLDivElement | null) => {
@@ -748,7 +658,6 @@ function MailBody({
           path={path}
           inner={[...inner, attachment.index]}
           name={attachment.name}
-          where={within(where, attachment.label) ?? ''}
         />
       ) : model.html ? (
         <iframe
@@ -772,13 +681,11 @@ function InnerFile({
   path,
   inner,
   name,
-  where,
 }: {
   project: string
   path: string
   inner: InnerChain
   name: string
-  where: string
 }) {
   const [error, setError] = useState<string | null>(null)
   return (
@@ -791,7 +698,7 @@ function InnerFile({
         {error && <span className="list-error-text">{error}</span>}
       </div>
       {formatOf(name) ? (
-        <FileBody project={project} path={path} inner={inner} name={name} where={where} />
+        <FileBody project={project} path={path} inner={inner} name={name} />
       ) : (
         <div className="pane-message">No preview.</div>
       )}
@@ -806,18 +713,13 @@ function ZipBody({
   path,
   inner,
   entries,
-  where,
 }: {
   project: string
   path: string
   inner: InnerChain
   entries: { name: string; size: number }[]
-  where: string
 }) {
-  const seeded = entries
-    .filter((e) => within(where, e.name) !== null)
-    .sort((a, b) => b.name.length - a.name.length)[0] ?? null
-  const [selected, setSelected] = useState<string | null>(seeded?.name ?? null)
+  const [selected, setSelected] = useState<string | null>(null)
   const entry = entries.find((e) => e.name === selected) ?? null
   return (
     <div className="zip-body">
@@ -844,7 +746,6 @@ function ZipBody({
             path={path}
             inner={[...inner, entry.name]}
             name={entry.name.split('/').pop() ?? entry.name}
-            where={within(where, entry.name) ?? ''}
           />
         )}
       </div>

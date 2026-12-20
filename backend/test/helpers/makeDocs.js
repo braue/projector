@@ -1,7 +1,6 @@
-// Minimal documents of every format the content index reads, written here
-// so a test knows exactly what text is inside. Office files are the smallest
-// packages Office itself would open; images are rendered from a PDF page,
-// so OCR tests read real anti-aliased type rather than a bitmap font.
+// Minimal documents of every format the viewers read, written here so a
+// test knows exactly what is inside. Office files are the smallest packages
+// Office itself would open; images are rendered from a PDF page.
 
 import { strToU8, zipSync } from 'fflate';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
@@ -129,7 +128,7 @@ async function makePdf(pages) {
   return Buffer.from(await document.save());
 }
 
-/** A PNG of `text` in large type — a screenshot, as far as OCR can tell. */
+/** A PNG of `text` in large type: a picture of words, with no text in it. */
 async function makeTextPng(text) {
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica);

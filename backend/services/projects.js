@@ -5,8 +5,6 @@
 //   <name>/files/         the folder tree — settings artifacts, documents,
 //                         and .txt notes side by side, versioned in place
 //   <name>/drawings/      generated RDB panel drawings, keyed by content hash
-//   <name>/text-index/    every file's extracted text, for the tree's search
-//                         (services/contentIndex.js)
 //   <name>/.archived      present = the project is archived: no longer in
 //                         active development, filed under the switcher's
 //                         Archive section but otherwise fully usable
@@ -27,7 +25,6 @@ import path from 'node:path';
 import { ArtifactsService } from '../lib/artifacts.js';
 import { httpError, resolveChild } from '../lib/http.js';
 import { CompareService } from './compare.js';
-import { ContentIndex } from './contentIndex.js';
 import { FilesService } from './files.js';
 import { SearchService } from './search.js';
 import { RdbKind } from './rdb.js';
@@ -41,19 +38,20 @@ const ARCHIVED_MARKER = '.archived';
 const TREE_SETTLE_MS = 250;
 
 class ProjectsService {
-  constructor({ dataDir, catalog, jobs = null, events = null, hours = null, todos = null }) {
+  constructor({ dataDir, catalog, jobs = null, events = null, todos = null }) {
     this.root = path.join(dataDir, 'projects');
     this.catalog = catalog;
     this.jobs = jobs;
     this.events = events;
-    // Billed hours and todo cards are keyed by project name, so a rename
-    // carries them over.
-    this.hours = hours;
+    // Todo cards are keyed by project name, so a rename carries them over.
     this.todos = todos;
     // name -> Promise<bundle> — built once per project per process.
     this.bundles = new Map();
     // name -> fs.FSWatcher over that project's files/.
     this.watchers = new Map();
+    // Called (and awaited) before a project folder is moved or deleted, so
+    // anything holding it — the Copilot agent's session — lets go first.
+    this.onRelease = null;
   }
 
   // No default project: the UI makes the user name their first one before
@@ -118,6 +116,7 @@ class ProjectsService {
   }
 
   async remove(name) {
+    await this.onRelease?.(name);
     // Unwatch first: on Windows a watched folder can't be deleted or moved.
     this.#drop(name);
     await rm(this.dir(name), { recursive: true, force: true });
@@ -135,9 +134,9 @@ class ProjectsService {
     if (trimmed === name) return { name: trimmed };
     if (names.includes(trimmed)) throw httpError(409, `project already exists: ${trimmed}`);
     const to = this.dir(trimmed);
+    await this.onRelease?.(name);
     this.#drop(name);
     await rename(this.dir(name), to);
-    await this.hours?.renameProject(name, trimmed);
     await this.todos?.renameProject(name, trimmed);
     this.events?.publish('projects', {});
     return { name: trimmed };
@@ -183,31 +182,23 @@ class ProjectsService {
     const search = new SearchService({ load });
 
     await files.init();
-    // The text index follows the same watcher as the window's tree.
-    const index = new ContentIndex({
-      files,
-      kindOf: (entryName, isDirectory) => artifacts.kindOf(entryName, isDirectory),
-      cacheDir: path.join(projectDir, 'text-index'),
-      events: this.events,
-      project: name,
-    });
-    index.start().catch((err) => console.warn(`text index for ${name}: ${err?.message ?? err}`));
-    this.#watch(name, files.root, () => index.schedule());
-    return { files, artifacts, compare, search, index };
+    // The full-text index (and its OCR) is gone; a project that had one
+    // still holds its cache, which nothing reads any more.
+    rm(path.join(projectDir, 'text-index'), { recursive: true, force: true }).catch(() => {});
+    this.#watch(name, files.root);
+    return { files, artifacts, compare, search };
   }
 
-  /** Forget a project's bundle: stop its watcher and its index. */
+  /** Forget a project's bundle: stop its watcher. */
   #drop(name) {
     this.#unwatch(name);
-    this.bundles.get(name)?.then((bundle) => bundle.index.close(), () => {});
     this.bundles.delete(name);
   }
 
-  #watch(name, dir, onChange = () => {}) {
+  #watch(name, dir) {
     if (!this.events || this.watchers.has(name)) return;
     let timer = null;
     const changed = () => {
-      onChange();
       clearTimeout(timer);
       timer = setTimeout(() => this.events.publish('tree', { project: name }), TREE_SETTLE_MS);
     };

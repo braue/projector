@@ -38,11 +38,11 @@ import { dragHas, readToolOutputDrag, readTreeDrag, setTreeDrag, TREE_ENTRY_MIME
 import { useExpanded } from '../lib/useExpanded'
 import { formatDay, formatStamp, formatWhen } from '../lib/format'
 import { useMarginWidth } from '../lib/usePaneWidth'
-import type { ArtifactKindName, ContentResult, FileNode, FileVersion, LandedDownload } from '../types'
+import type { FileNode, FileVersion, LandedDownload } from '../types'
 import { AcrtacImportModal, type AcrtacImportTarget } from './AcrtacImportModal'
 import { RtacDatabaseModal } from './RtacDatabaseModal'
 import { ContextMenu, InlineNameForm, type ContextMenuItem } from './ui'
-import { Chevron, FileIcon, FolderIcon, NoteIcon } from './treeIcons'
+import { Chevron, FolderIcon, KindTag, LeafGlyph } from './treeIcons'
 import { VersionNoteModal, type PendingItem } from './VersionNoteModal'
 
 // THE sidebar — one folder tree holding everything a project is: settings
@@ -83,15 +83,6 @@ const INDENT = 18
 const indent = (depth: number) =>
   ({ paddingLeft: `${10 + depth * INDENT}px`, '--depth': depth }) as React.CSSProperties
 
-/** Text hits listed under a row; the rest are a count. */
-const HITS_SHOWN = 3
-
-const KIND_LABEL: Record<ArtifactKindName, string> = {
-  rtac: 'RTAC',
-  rdb: 'RDB',
-  scd: 'SCD',
-  sw: 'SW',
-}
 
 /** A bulk call's failures as one error naming each path, or nothing. */
 function throwFailures(failed: EntryFailure[]) {
@@ -124,8 +115,6 @@ export function ProjectTree({
   project,
   tree,
   filter,
-  contentHits,
-  onOpenHit,
   treeError,
   landed,
   selected,
@@ -136,6 +125,7 @@ export function ProjectTree({
   onToggleHeld,
   onHoldRange,
   onComparePair,
+  reveal,
   onReload,
 }: {
   project: string
@@ -143,10 +133,6 @@ export function ProjectTree({
   /** The margin's filter box. Narrows what the tree SHOWS; every other use
    *  of the tree (upload collisions, compare labels) still sees all of it. */
   filter: string
-  /** Files whose TEXT matched the filter, with located snippets. */
-  contentHits: ReadonlyMap<string, ContentResult>
-  /** A snippet under a row was clicked: open that file at that hit. */
-  onOpenHit: (path: string, where: string) => void
   treeError: string | null
   /** AcRTAC downloads into this project that have finished (the tasks
    *  popover shows them; the tree only opens where each one landed). */
@@ -167,6 +153,9 @@ export function ProjectTree({
   onHoldRange: (paths: string[]) => void
   /** The context menu's compare over the two held rows. */
   onComparePair: (original: string, updated: string) => void
+  /** The active editor's file: its folders open and its row scrolls into
+   *  view whenever it changes, as an IDE's explorer follows the editor. */
+  reveal?: string | null
   onReload: () => void
 }) {
   const [error, setError] = useState<string | null>(null)
@@ -186,7 +175,21 @@ export function ProjectTree({
   const [importTargets, setImportTargets] = useState<AcrtacImportTarget[] | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; target: MenuTarget } | null>(null)
   const aside = useRef<HTMLElement>(null)
-  const { width, startResize } = useMarginWidth(aside)
+  const treeReady = tree !== null
+  useEffect(() => {
+    if (!reveal || !tree) return
+    const leaf = findLeafFor(tree, reveal)
+    if (!leaf) return
+    revealDir(parentOf(leaf.path))
+    const frame = window.requestAnimationFrame(() => {
+      aside.current?.querySelector('.tree-row.selected')?.scrollIntoView({ block: 'nearest' })
+    })
+    return () => window.cancelAnimationFrame(frame)
+    // Only a NEW active file reveals: collapsing its folder afterwards stays
+    // collapsed. `treeReady` re-runs it once a restored tab's tree arrives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reveal, treeReady])
+  const { width, startResize } = useMarginWidth()
   const fileInput = useRef<HTMLInputElement>(null)
   const folderInput = useRef<HTMLInputElement>(null)
   const versionInput = useRef<HTMLInputElement>(null)
@@ -851,8 +854,8 @@ export function ProjectTree({
   const filterTerm = filter.trim().toLowerCase()
   const filtering = filterTerm !== ''
   const shown = useMemo(
-    () => (filtering && tree ? filterTree(tree, filterTerm, new Set(contentHits.keys())) : tree),
-    [tree, filterTerm, filtering, contentHits],
+    () => (filtering && tree ? filterTree(tree, filterTerm) : tree),
+    [tree, filterTerm, filtering],
   )
 
   // The entry rows on screen, top to bottom — what a shift-click range
@@ -868,31 +871,6 @@ export function ProjectTree({
     walk(shown ?? [])
     return out
   }, [shown, filtering, expanded])
-
-  // The text hits under a row: where each one is, and the line it sits in.
-  const renderHits = (node: FileLeaf, result: ContentResult, depth: number) => (
-    <div className="content-hits">
-      {result.hits.slice(0, HITS_SHOWN).map((hit, index) => (
-        <button
-          key={index}
-          className="content-hit"
-          style={indent(depth + 1)}
-          onClick={() => onOpenHit(node.path, hit.where)}
-          title={hit.where}
-        >
-          {hit.where && <span className="content-hit-where">{hit.where}</span>}
-          <span className="content-hit-text">
-            {hit.before}
-            <mark>{hit.match}</mark>
-            {hit.after}
-          </span>
-        </button>
-      ))}
-      {result.total > HITS_SHOWN && (
-        <div className="content-hit-more" style={indent(depth + 1)}>+{result.total - HITS_SHOWN}</div>
-      )}
-    </div>
-  )
 
   const renderLeaf = (node: FileLeaf, depth: number) => {
     const versionsOpen = openVersions.has(node.path)
@@ -914,14 +892,9 @@ export function ProjectTree({
             onDoubleClick={leafDoubleClick(node)}
             onContextMenu={(e) => openMenu(e, { type: 'leaf', node })}
           >
-            {node.kind ? (
-              <span className={`kind-badge kind-${node.kind}`}>{KIND_LABEL[node.kind]}</span>
-            ) : isTextFile(node.name) ? (
-              <NoteIcon />
-            ) : (
-              <FileIcon />
-            )}
+            <LeafGlyph name={node.name} kind={node.kind} />
             <span className="tree-name">{node.name}</span>
+            {node.kind && <KindTag kind={node.kind} />}
             {node.edited && (
               <span
                 className="edited-badge"
@@ -948,7 +921,6 @@ export function ProjectTree({
             {stamp && <span className="row-stamp">{stamp}</span>}
           </button>
         )}
-        {filtering && contentHits.has(node.path) && renderHits(node, contentHits.get(node.path)!, depth)}
         {versionsOpen && (
           <>
             {/* The current version leads its own history — same row shape as

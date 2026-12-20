@@ -28,25 +28,14 @@ const SAVE_DEBOUNCE_MS = 600
 // indent + marker of a list line: "[ ] " / "[x] " / "- " / "* " / "3. " / "3) "
 const LIST_MARKER = /^([ \t]*)(\[[ xX]\] |[-*] |\d+[.)] )/
 
-/** "2/5" over the checkbox lines; null when the text has none. */
-export function checkCounts(text: string): string | null {
-  const lines = text.split('\n')
-  const checks = lines.filter((line) => /^[ \t]*\[[ xX]\]/.test(line))
-  if (!checks.length) return null
-  const done = checks.filter((line) => /^[ \t]*\[[xX]\]/.test(line)).length
-  return `${done}/${checks.length}`
-}
-
 export function TextFileView({
   project,
   path,
-  name,
   /** Archived versions are historical record, not a working document. */
   readOnly = false,
 }: {
   project: string
   path: string
-  name: string
   readOnly?: boolean
 }) {
   const [text, setTextState] = useState<string | null>(null)
@@ -194,16 +183,6 @@ export function TextFileView({
 
   return (
     <main className="preview">
-      <header className="preview-header">
-        <div className="preview-title-row">
-          <h2>{name}</h2>
-          {text !== null && <span className="note-count">{checkCounts(text)}</span>}
-          {readOnly && <span className="note-count">read-only version</span>}
-        </div>
-        <div className="preview-subtitle">
-          <span className="mono">{path}</span>
-        </div>
-      </header>
       {text === null ? (
         <div className="pane-message">{error ?? 'Loading…'}</div>
       ) : (

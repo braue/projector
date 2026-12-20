@@ -288,6 +288,21 @@ class RtacService {
     return { name, value: after === undefined ? value : after };
   }
 
+  /** One RTAC's tags on a single connection, for the test runner
+   *  (services/rtacTests.js): read (the value, structures as they come),
+   *  write, the FID it reports, and its project fingerprint. */
+  async tagIo(rawId) {
+    const { device, api } = await this.#open(rawId);
+    return {
+      device: device.id,
+      read: (name) => RtacService.#relay(() => api.readSymbol(name)).then(valueOf),
+      write: (name, value) => RtacService.#relay(() => api.writeSymbol(name, value)),
+      fid: () => api.id().then(fidOf),
+      // Changes whenever a different project (or version) is loaded.
+      fingerprint: () => api.fingerprint().then((v) => (typeof v === 'string' ? v : null)),
+    };
+  }
+
   /** Follow `names` on device `rawId` until `signal` aborts: `onValues`
    *  with [{name, value}] (everything first, then what changed), `onError`
    *  with a line while the RTAC can't be read (it is retried). A symbol

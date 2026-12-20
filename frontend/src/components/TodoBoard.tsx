@@ -6,9 +6,10 @@ import { addTodo, clearDone, editTodo, placeTodo, removeTodo, useTodos } from '.
 import type { Todo, TodoStatus } from '../types'
 
 import { Button, InlineNameForm, Modal, Select, TextArea, TextInput } from './ui'
+import { CheckCircleIcon, FolderIcon } from './workbench/icons'
 
 // The todo board: three columns of cards, dragged between and within them.
-// Machine-global like the hours — a card may name a project, but the board
+// Machine-global — a card may name a project, but the board
 // is not inside one — so it is a takeover pane beside Test / Tools / Atlas.
 // It always shows every card, whatever project is picked (user's call).
 
@@ -111,14 +112,14 @@ export function TodoBoard() {
                 }}
               >
                 <header className="board-col-head">
-                  <span className="t">{label}</span>
-                  <span className="n">{cards.length}</span>
-                  {hours > 0 && <span className="h">{fmtHours(hours)}</span>}
+                  <span className={`board-dot ${status}`} />
+                  <span className="board-col-title">{label}</span>
+                  <span className="board-count">{cards.length}</span>
                   <span className="board-spacer" />
+                  {status !== 'done' && hours > 0 && <span className="board-left">{fmtHours(hours)} left</span>}
                   {status === 'done' && cards.length > 0 && (
                     <button className="board-clear" onClick={() => run(clearDone())}>Clear</button>
                   )}
-                  <button className="board-add" title="Add" onClick={() => setAdding(status)}>+</button>
                 </header>
                 <div className="board-cards">
                   {cards.map((card) => (
@@ -157,9 +158,7 @@ export function TodoBoard() {
                       />
                     </div>
                   ) : (
-                    todos !== null && cards.length === 0 && !dropHere && (
-                      <div className="board-empty">None.</div>
-                    )
+                    <button className="board-add" onClick={() => setAdding(status)}>+ Add card</button>
                   )}
                 </div>
               </section>
@@ -204,13 +203,15 @@ function TodoCard({
   onDragOver: (e: React.DragEvent<HTMLDivElement>) => void
   onOpen: () => void
 }) {
-  const left = remaining(card)
+  const done = card.status === 'done'
+  // Done cards carry no time: what is left of a finished task is noise.
+  const left = done ? null : remaining(card)
   const over = card.hours !== null && (card.spent ?? 0) > card.hours
   return (
     <>
       {dropBefore && <div className="board-slot" />}
       <div
-        className={'board-card' + (card.status === 'done' ? ' done' : '') + (dragging ? ' dragging' : '')}
+        className={'board-card' + (done ? ' done' : '') + (dragging ? ' dragging' : '')}
         draggable
         onDragStart={(e) => {
           e.dataTransfer.effectAllowed = 'move'
@@ -221,15 +222,20 @@ function TodoCard({
         onDragOver={onDragOver}
         onClick={onOpen}
       >
-        <div className="board-card-title">{card.title}</div>
+        <div className="board-card-title">
+          {done && <span className="board-check"><CheckCircleIcon /></span>}
+          {card.title}
+        </div>
         {card.description && <div className="board-card-desc">{card.description}</div>}
         {(card.project || left !== null) && (
           <div className="board-card-foot">
-            {card.project && <span className="board-card-project">{card.project}</span>}
+            {card.project && (
+              <span className="board-card-project"><FolderIcon /><span>{card.project}</span></span>
+            )}
             {left !== null && (
               <span className={'board-card-hours' + (over ? ' over' : '')}
                 title={`${fmtHours(card.spent ?? 0)} of ${fmtHours(card.hours!)}`}>
-                {over ? `+${fmtHours(card.spent! - card.hours!)}` : fmtHours(left)}
+                {over ? `${fmtHours(card.spent! - card.hours!)} over` : `${fmtHours(left)} left`}
               </span>
             )}
           </div>

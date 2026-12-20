@@ -19,7 +19,7 @@ import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { BrowserWindow, Menu, app, dialog, shell, utilityProcess } from 'electron';
+import { BrowserWindow, Menu, app, dialog, ipcMain, shell, utilityProcess } from 'electron';
 
 import { INDEX_FILENAME } from '../backend/lib/selPaths.js';
 
@@ -257,24 +257,70 @@ function buildMenu() {
   ]);
 }
 
+// The page draws its own title bar (project, command center, menu button),
+// VS Code-style. The OS keeps the window controls: on Windows and Linux as an
+// overlay at the right of the page's title bar, tinted by the page to match
+// its theme; on macOS as the traffic lights inset at the left.
+const TITLE_BAR_HEIGHT = 40;
+// The dark theme's chrome — the default until the page says otherwise.
+const DEFAULT_CHROME = { color: '#0d1015', symbolColor: '#e6edf3' };
+const HEX = /^#[0-9a-f]{6}$/i;
+
+function titleBarOptions() {
+  if (process.platform === 'darwin') {
+    return { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 12, y: 10 } };
+  }
+  return { titleBarStyle: 'hidden', titleBarOverlay: { ...DEFAULT_CHROME, height: TITLE_BAR_HEIGHT } };
+}
+
+// The theme flipped: re-tint the overlay so the controls sit on the page's
+// own title bar colour. Only two hex colours are accepted from the page.
+ipcMain.on('shell:titlebar-colors', (event, colors) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || process.platform === 'darwin') return;
+  const color = String(colors?.color ?? '');
+  const symbolColor = String(colors?.symbolColor ?? '');
+  if (!HEX.test(color) || !HEX.test(symbolColor)) return;
+  try {
+    win.setTitleBarOverlay({ color, symbolColor, height: TITLE_BAR_HEIGHT });
+    win.setBackgroundColor(color);
+  } catch {
+    // An overlay the platform cannot re-tint keeps its first colours.
+  }
+});
+
+// The title bar's menu button: the application menu as a popup, since a
+// hidden title bar shows no menu bar on Windows or Linux.
+ipcMain.on('shell:app-menu', (event, at) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const menu = Menu.getApplicationMenu();
+  if (!win || !menu) return;
+  const x = Math.round(Number(at?.x) || 0);
+  const y = Math.round(Number(at?.y) || TITLE_BAR_HEIGHT);
+  menu.popup({ window: win, x, y });
+});
+
 function createWindow(url) {
   const win = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 900,
     minHeight: 600,
-    // Painting the window in the app's own background stops the white flash
-    // before the first render.
-    backgroundColor: '#ffffff',
+    // Painting the window in the app's own background stops the flash
+    // before the first render (dark is the default theme).
+    backgroundColor: '#0d1015',
     show: false,
     title: 'Projector',
     icon: path.join(ROOT, 'build', 'icon.png'),
+    ...titleBarOptions(),
     webPreferences: {
       // The renderer is an ordinary web page talking to a loopback HTTP API.
-      // It needs no Node access, so it does not get any.
+      // It needs no Node access, so it does not get any — only the few shell
+      // calls preload.cjs exposes.
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
+      preload: path.join(HERE, 'preload.cjs'),
     },
   });
 

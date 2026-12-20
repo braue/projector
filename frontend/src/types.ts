@@ -279,55 +279,9 @@ export interface PdfSearchResult {
   /** Every occurrence, including those past the listing cap. */
   total: number
   truncated: boolean
-  /** Scanned pages are read by OCR in the background; 'pending' until then. */
-  ocr?: OcrState
 }
 
-// --- file contents (the text index and the in-app viewers) ------------------------
-
-export type OcrState = 'none' | 'pending' | 'done'
-
-/** One located hit inside a file: "p. 4", "Sheet1 · row 12", "slide 3"… */
-export interface ContentHit {
-  where: string
-  before: string
-  match: string
-  after: string
-}
-
-export interface ContentResult {
-  path: string
-  total: number
-  hits: ContentHit[]
-}
-
-export interface IndexStatus {
-  /** Files whose text layer is still being read. */
-  reading: number
-  /** Files still waiting on OCR. */
-  ocr: number
-  files: number
-}
-
-export interface ContentSearch {
-  query: string
-  results: ContentResult[]
-  totalFiles: number
-  truncated: boolean
-  status: IndexStatus
-}
-
-export interface TextPart {
-  where: string
-  text: string
-  unit?: 'line'
-}
-
-export interface FileParts {
-  parts: TextPart[]
-  ocr: OcrState
-  error: string | null
-}
+// --- file contents (the in-app viewers) ---------------------------------------------
 
 /** Steps into a container: zip entry names, mail attachment indexes. */
 export type InnerChain = (string | number)[]
@@ -735,9 +689,3 @@ export interface Todo {
 /** The fields a card's editor (or a new card) may set. */
 export type TodoFields = Partial<Omit<Todo, 'id'>>
 
-/** The billable-hours store (see api.ts fetchHours). Dates are local
- *  YYYY-MM-DD; a missing cell is zero. */
-export interface Hours {
-  budgets: Record<string, number>
-  days: Record<string, Record<string, number>>
-}

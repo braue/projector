@@ -64,3 +64,10 @@ test('packaging: nothing user-written is shipped inside the install directory', 
     '!macroend',
   ]);
 });
+
+test('packaging: the Copilot agent runtime is unpacked from the archive', () => {
+  // The runtime is an executable (services/agent.js spawns it); one inside
+  // app.asar cannot be run, and the agent pane would only ever say the
+  // runtime could not start.
+  assert.ok(pkg.build.asarUnpack.includes('backend/node_modules/@microsoft/copilot-sdk-*/**'));
+});

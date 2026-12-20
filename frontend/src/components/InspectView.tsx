@@ -30,15 +30,12 @@ export function InspectView({
   project,
   path,
   kind,
-  title,
   fallback,
 }: {
   project: string
   /** The artifact's tree path — the live entry or a `.versions/` path. */
   path: string
   kind: ArtifactKindName
-  /** What to call it in pane headers (version label included). */
-  title: string
   /** Shown instead when the file does not parse as its kind at all (an
    *  .xml that is not a switch export). */
   fallback?: React.ReactNode
@@ -128,7 +125,6 @@ export function InspectView({
         />
       )}
       <div className="inspect-bar">
-        <span className="inspect-title" title={path}>{title}</span>
         <SegmentedControl
           options={[
             { value: 'browse' as InspectSub, label: 'Browse' },

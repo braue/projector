@@ -1,6 +1,12 @@
 // Build the full-text index for the SEL PDF library.
 //
 //   node tools/build-sel-index.mjs [--library C:/SEL] [--out <file>] [--jobs N]
+//   node tools/build-sel-index.mjs --text <folder>   (from the text export)
+//
+// --text builds from the library's text export instead of its PDFs: one .txt
+// per PDF, each page opened by a `<<< <folder>/<file>.pdf | page N >>>`
+// line (the USB copy's sel/ folder). Same paths and page numbers as a PDF
+// build, so Atlas opens the matching PDF; no poppler needed.
 //
 // Extracts every PDF to text with poppler's pdftotext, one row per page, into
 // an SQLite FTS5 database that the app opens read-only. Page granularity is
@@ -20,6 +26,7 @@
 
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -51,6 +58,9 @@ const OUT = path.resolve(arg('out', path.join(ROOT, INDEX_FILENAME)));
 const JOBS = Number(arg('jobs', Math.max(2, availableParallelism() - 2)));
 const LIMIT = Number(arg('limit', 0)); // 0 = everything; for smoke tests
 const DERIVE_ONLY = process.argv.includes('--derive');
+const TEXT_LIBRARY = arg('text', null) ? path.resolve(arg('text')) : null;
+/** A page's opening line in the text export. */
+const PAGE_MARK = /^<<< (.+?) \| page (\d+) >>>[ \t]*$/gm;
 
 /** poppler is not on PATH by default on Windows; find the winget install. */
 function findPdfToText() {
@@ -81,7 +91,7 @@ function findPdfToText() {
   return 'pdftotext'; // assume PATH; the first call will say otherwise
 }
 
-function walk(root) {
+function walk(root, ext = '.pdf') {
   const out = [];
   const stack = [root];
   while (stack.length) {
@@ -89,7 +99,7 @@ function walk(root) {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) stack.push(full);
-      else if (entry.name.toLowerCase().endsWith('.pdf') && !RENAMED_COPY.test(entry.name)) {
+      else if (entry.name.toLowerCase().endsWith(ext) && !RENAMED_COPY.test(entry.name)) {
         out.push(full);
       }
     }
@@ -121,18 +131,44 @@ function openDb(file) {
       tokenize = "unicode61 remove_diacritics 2"
     );
     -- 0 (table, list, settings dump) to 1 (running prose), per page.
+    -- 'row' is the page's row in pages_content: reading one page by path and
+    -- page would otherwise scan every page in the library.
     CREATE TABLE IF NOT EXISTS page_meta (
       path  TEXT NOT NULL,
       page  INTEGER NOT NULL,
       prose REAL NOT NULL,
+      row   INTEGER,
       PRIMARY KEY (path, page)
     ) WITHOUT ROWID;
   `);
+  // page_meta is derived (rebuilt by every run), so an older one is simply
+  // replaced rather than migrated.
+  const metaCols = new Set(db.prepare('PRAGMA table_info(page_meta)').all().map((c) => c.name));
+  if (!metaCols.has('row')) {
+    db.exec('DROP TABLE page_meta');
+    db.exec(`CREATE TABLE page_meta (path TEXT NOT NULL, page INTEGER NOT NULL, prose REAL NOT NULL,
+      row INTEGER, PRIMARY KEY (path, page)) WITHOUT ROWID`);
+  }
   // Added after the first shipped index; older files gain them in place.
   const cols = new Set(db.prepare('PRAGMA table_info(docs)').all().map((c) => c.name));
   if (!cols.has('title')) db.exec('ALTER TABLE docs ADD COLUMN title TEXT');
   if (!cols.has('intro')) db.exec('ALTER TABLE docs ADD COLUMN intro TEXT');
   return db;
+}
+
+/**
+ * One text-export file as pages: index i holds PDF page i + 1 ('' where the
+ * export has no such page), the same shape a pdftotext split gives.
+ */
+async function readTextPages(file) {
+  const raw = await readFile(file, 'utf8');
+  const marks = [...raw.matchAll(PAGE_MARK)];
+  const pages = [];
+  marks.forEach((m, i) => {
+    const end = i + 1 < marks.length ? marks[i + 1].index : raw.length;
+    pages[Number(m[2]) - 1] = raw.slice(m.index + m[0].length, end);
+  });
+  return Array.from(pages, (body) => body ?? '');
 }
 
 async function extract(pdftotext, pdf) {
@@ -159,10 +195,10 @@ function derive(db) {
   db.exec('BEGIN');
   try {
     db.exec('DELETE FROM page_meta');
-    const insertMeta = db.prepare('INSERT OR REPLACE INTO page_meta (path, page, prose) VALUES (?,?,?)');
-    for (const row of db.prepare('SELECT c0 AS body, c1 AS path, c2 AS page FROM pages_content').iterate()) {
+    const insertMeta = db.prepare('INSERT OR REPLACE INTO page_meta (path, page, prose, row) VALUES (?,?,?,?)');
+    for (const row of db.prepare('SELECT id, c0 AS body, c1 AS path, c2 AS page FROM pages_content').iterate()) {
       const page = Number(row.page);
-      insertMeta.run(row.path, page, proseScore(row.body));
+      insertMeta.run(row.path, page, proseScore(row.body), row.id);
       const seen = first.get(row.path);
       if (!seen || page < seen.page) first.set(row.path, { page, body: row.body });
     }
@@ -199,14 +235,15 @@ async function main() {
     finalise(db);
     return;
   }
-  if (!existsSync(LIBRARY)) {
-    console.error(`No library at ${LIBRARY}`);
+  const SOURCE = TEXT_LIBRARY ?? LIBRARY;
+  if (!existsSync(SOURCE)) {
+    console.error(`No library at ${SOURCE}`);
     process.exit(1);
   }
-  const pdftotext = findPdfToText();
-  console.log(`library   ${LIBRARY}`);
+  const pdftotext = TEXT_LIBRARY ? null : findPdfToText();
+  console.log(`library   ${SOURCE}${TEXT_LIBRARY ? ' (text export)' : ''}`);
   console.log(`index     ${OUT}`);
-  console.log(`pdftotext ${pdftotext}`);
+  if (pdftotext) console.log(`pdftotext ${pdftotext}`);
   console.log(`jobs      ${JOBS}`);
 
   const db = openDb(OUT);
@@ -214,12 +251,13 @@ async function main() {
     db.prepare('SELECT path, size, mtime FROM docs').all().map((r) => [r.path, r]),
   );
 
-  let files = walk(LIBRARY).sort();
+  let files = walk(SOURCE, TEXT_LIBRARY ? '.txt' : '.pdf').sort();
   if (LIMIT) files = files.slice(0, LIMIT);
 
   const todo = [];
   for (const full of files) {
-    const rel = path.relative(LIBRARY, full).split(path.sep).join('/');
+    // Index paths are always the PDF's, whichever form was read.
+    const rel = path.relative(SOURCE, full).split(path.sep).join('/').replace(/\.txt$/i, '.pdf');
     const info = statSync(full);
     const prior = known.get(rel);
     // Unchanged since last run: leave it alone. Makes a top-up cheap.
@@ -227,7 +265,7 @@ async function main() {
     todo.push({ full, rel, size: info.size, mtime: Math.floor(info.mtimeMs) });
   }
 
-  console.log(`${files.length} PDFs, ${todo.length} to (re)index\n`);
+  console.log(`${files.length} documents, ${todo.length} to (re)index\n`);
   if (todo.length === 0) {
     derive(db);
     summarise(db);
@@ -250,15 +288,14 @@ async function main() {
   async function worker() {
     while (cursor < todo.length) {
       const job = todo[cursor++];
-      let text;
+      let pages;
       try {
-        text = await extract(pdftotext, job.full);
+        pages = TEXT_LIBRARY ? await readTextPages(job.full) : (await extract(pdftotext, job.full)).split(PAGE_BREAK);
       } catch (err) {
         failed++;
         console.log(`  ! ${job.rel}: ${String(err.message ?? err).split('\n')[0]}`);
         continue;
       }
-      const pages = text.split(PAGE_BREAK);
       db.exec('BEGIN');
       try {
         deletePages.run(job.rel);

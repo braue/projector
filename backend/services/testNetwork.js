@@ -13,7 +13,7 @@
 // the one place an address or port is written down. (It was the old RTAC
 // VLAN Deploy tool's table; its file is carried over on first read.)
 //
-// Machine-global like hours and todos, so it lives at the top of the data
+// Machine-global like the todos, so it lives at the top of the data
 // directory and the window hears a `test-network` event after every scan.
 
 import { copyFile, mkdir } from 'node:fs/promises';

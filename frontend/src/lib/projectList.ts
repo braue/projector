@@ -1,5 +1,5 @@
 // Projector's project list, shared by everything in the window that names a
-// project — the switcher, every tool's project dropdown, the hours panel.
+// project — the switcher and every tool's project dropdown.
 // One read, kept current by the backend's `projects` event (and re-read after
 // a dropped connection), so a project created, renamed, archived or deleted
 // anywhere shows up everywhere without each picker fetching its own copy.

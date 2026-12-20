@@ -1,7 +1,6 @@
 // Outlook .msg reading: a message built property by property, so sender,
 // recipients, an HTML body, 8-bit strings and inline attachments are all
-// exercised (the corpus fixture in contentIndex.test.js covers RTF bodies and
-// attached messages).
+// exercised (the corpus fixture in views.test.js covers attached messages).
 
 import assert from 'node:assert/strict';
 import test from 'node:test';

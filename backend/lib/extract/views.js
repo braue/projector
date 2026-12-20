@@ -8,7 +8,7 @@
 
 import { httpError } from '../http.js';
 import { formatOf } from './index.js';
-import { attachmentLabels, mailModel, readMail } from './mail.js';
+import { mailModel, readMail } from './mail.js';
 import { docxHtml, pptxModel, xlsxModel } from './office.js';
 import { decodeText } from './text.js';
 import { zipEntries, zipEntry } from './zip.js';
@@ -16,42 +16,25 @@ import { zipEntries, zipEntry } from './zip.js';
 const VIEW_MAX_ROWS = 5000;
 
 /** Follow `chain` from a tree entry's bytes to the inner file it names.
- *  Returns { name, bytes, labels } — `labels` are the steps as the index
- *  prefixes nested text with them (entry paths, attachment labels). */
+ *  Returns { name, bytes }. */
 async function resolveInner(name, bytes, chain = []) {
   let current = { name, bytes };
-  const labels = [];
   for (const step of chain) {
     const format = formatOf(current.name);
     if (format === 'zip') {
       const inner = zipEntry(current.bytes, String(step));
       if (!inner) throw httpError(404, `not in the archive: ${step}`);
       current = { name: String(step).split('/').pop(), bytes: inner };
-      labels.push(String(step));
     } else if (format === 'mail') {
       const mail = await readMail(current.name, current.bytes);
       const att = mail.attachments[Number(step)];
       if (!att) throw httpError(404, `no attachment ${step}`);
       current = { name: att.name, bytes: att.content };
-      labels.push(attachmentLabels(mail.attachments)[Number(step)]);
     } else {
       throw httpError(400, `${current.name} holds no files`);
     }
   }
-  return { ...current, labels };
-}
-
-/** The parts of an inner file, cut out of its container's parts (which the
- *  index has already read, OCR included) by the labels the chain walked. */
-function innerParts(parts, labels) {
-  let out = parts;
-  for (const label of labels) {
-    const prefix = `${label} › `;
-    out = out
-      .filter((p) => p.where === label || p.where.startsWith(prefix))
-      .map((p) => ({ ...p, where: p.where === label ? '' : p.where.slice(prefix.length) }));
-  }
-  return out;
+  return current;
 }
 
 // --- delimited text ------------------------------------------------------------
@@ -177,4 +160,4 @@ async function viewModel(name, bytes, chain = []) {
   }
 }
 
-export { innerParts, parseDelimited, resolveInner, viewModel };
+export { parseDelimited, resolveInner, viewModel };

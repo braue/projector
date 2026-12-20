@@ -1,9 +1,8 @@
 // Office Open XML — Word (.docx), Excel (.xlsx/.xlsm) and PowerPoint (.pptx)
 // — read straight out of the zip: each is a package of XML parts.
 //
-// Two outputs per format: the TEXT the project search indexes, and the
-// MODEL the preview pane draws (a workbook's grid, a deck's slides). Word's
-// model is HTML, built by wordHtml.js from the document's styles, numbering
+// What each gives is the MODEL the preview pane draws (a workbook's grid, a
+// deck's slides). Word's model is HTML, built by wordHtml.js from the document's styles, numbering
 // and tables; the other two are simple enough to read here, with the same
 // regex-over-machine-written-XML approach the FAT sheets tool uses (lib's
 // ooxml.js) — these parts are written by Office, and their shapes are
@@ -13,7 +12,7 @@ import path from 'node:path';
 
 import { unzipSync } from 'fflate';
 
-import { clean, decodeText, flatten, unescapeXml } from './text.js';
+import { clean, decodeText, unescapeXml } from './text.js';
 import { wordHtml } from './wordHtml.js';
 
 // --- package -----------------------------------------------------------------
@@ -52,49 +51,6 @@ function attrsOf(text) {
 }
 
 // --- Word --------------------------------------------------------------------
-
-/** The paragraphs of one WordprocessingML part, as plain lines. Text boxes
- *  nest paragraphs inside paragraphs; each closing tag ends a line, so their
- *  text lands on lines of its own rather than glued to the anchor's. */
-function wordParagraphs(xml) {
-  const lines = [];
-  let line = '';
-  const token = /<w:p\b[^>]*\/>|<\/w:p>|<w:t\b[^>]*>([^<]*)<\/w:t>|<w:(tab|br|cr)\b[^>]*\/>|<w:delText\b[^>]*>[^<]*<\/w:delText>/g;
-  for (const m of xml.matchAll(token)) {
-    const tag = m[0];
-    if (tag.startsWith('</w:p') || tag.endsWith('/>') && tag.startsWith('<w:p')) {
-      if (line.trim()) lines.push(line.trim());
-      line = '';
-    } else if (m[1] !== undefined) {
-      line += unescapeXml(m[1]);
-    } else if (m[2] === 'tab') {
-      line += '\t';
-    } else if (m[2]) {
-      line += ' ';
-    }
-    // Deleted (tracked-change) text is not the document's text.
-  }
-  if (line.trim()) lines.push(line.trim());
-  return lines;
-}
-
-function docxParts(bytes) {
-  const pkg = readPackage(bytes);
-  const parts = [];
-  const add = (where, xml) => {
-    if (!xml) return;
-    const lines = wordParagraphs(xml);
-    if (lines.length) parts.push({ where, text: lines.join('\n') });
-  };
-  add('', part(pkg, 'word/document.xml'));
-  const names = Object.keys(pkg).sort();
-  for (const name of names.filter((n) => /^word\/header\d*\.xml$/.test(n))) add('header', part(pkg, name));
-  for (const name of names.filter((n) => /^word\/footer\d*\.xml$/.test(n))) add('footer', part(pkg, name));
-  add('footnotes', part(pkg, 'word/footnotes.xml'));
-  add('endnotes', part(pkg, 'word/endnotes.xml'));
-  add('comments', part(pkg, 'word/comments.xml'));
-  return parts;
-}
 
 /** The document as HTML for the preview pane (links defused — see
  *  wordHtml.js). */
@@ -391,20 +347,6 @@ function openWorkbook(bytes) {
   return { pkg, sheets, date1904, strings: sharedStrings(pkg), formats: cellFormats(pkg) };
 }
 
-/** One part per non-empty row: "Sheet1 · row 12" → the row's cells. */
-function xlsxParts(bytes) {
-  const book = openWorkbook(bytes);
-  const parts = [];
-  for (const sheet of book.sheets) {
-    const { rows } = readSheet(part(book.pkg, sheet.target), book.strings, book.formats, book.date1904);
-    for (const row of rows) {
-      const text = row.cells.map((cell) => flatten(cell.v)).filter(Boolean).join(' | ');
-      if (text) parts.push({ where: `${sheet.name} · row ${row.r}`, text });
-    }
-  }
-  return parts;
-}
-
 /** The workbook for the preview grid. */
 function xlsxModel(bytes) {
   const book = openWorkbook(bytes);
@@ -486,15 +428,6 @@ function readSlide(pkg, target) {
   return { title, paragraphs, notes, images };
 }
 
-function pptxParts(bytes) {
-  const pkg = readPackage(bytes);
-  return deckSlides(pkg).map((target, index) => {
-    const slide = readSlide(pkg, target);
-    const text = [slide.title, ...slide.paragraphs.map((p) => p.text), slide.notes].filter(Boolean).join('\n');
-    return { where: `slide ${index + 1}`, text };
-  }).filter((p) => p.text);
-}
-
 function pptxModel(bytes) {
   const pkg = readPackage(bytes);
   let budget = MAX_DECK_IMAGES;
@@ -515,4 +448,4 @@ function pptxModel(bytes) {
   };
 }
 
-export { colLetters, docxHtml, docxParts, formatNumber, pptxModel, pptxParts, xlsxModel, xlsxParts };
+export { colLetters, docxHtml, formatNumber, pptxModel, xlsxModel };

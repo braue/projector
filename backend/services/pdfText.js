@@ -8,9 +8,8 @@
 // it sits in. That is the useful answer anyway — a page number is something
 // you can act on in a 600-page drawing set.
 //
-// The pages come from the project's content index (services/contentIndex.js),
-// which reads them once, caches them on disk, and fills scanned pages in by
-// OCR — so find works on a scanned drawing set too, once it has been read.
+// The pages are the PDF's own text layer (lib/extract/pdf.js). A scanned
+// page has none, so a scan answers "no text to search" — there is no OCR.
 
 import { readFile } from 'node:fs/promises';
 

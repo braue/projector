@@ -224,6 +224,20 @@ function fakeRtac(host) {
   const quality = () => ({ validity: 'good', detailQual: { overflow: false, outOfRange: false, badReference: false, oscillatory: false, failure: false, oldData: false, inconsistent: false, inaccurate: false }, source: 'process', test: false, operatorBlocked: false });
   tags.set('SEL_651R_R1.STATUS.BKR_SPS', { type: 'SPS', value: { stVal: true, q: quality(), t: { value: '2026-12-07T14:02:11.482Z', leapSecondsKnown: true, clockFailure: false, clockNotSynchronized: false, timeAccuracy: 10 } } });
   tags.set('SEL_651R_R1.ANALOGS.IA_MV', { type: 'MV', value: { instMag: { f: 181.4 }, mag: { f: 181.2 }, q: { ...quality(), validity: 'questionable' }, t: { value: '2026-12-07T14:02:11.482Z' } } });
+  // RTAC testing walkthrough: test inputs as a loaded "(test)" copy would
+  // have them, and a sliver of logic — the HMI follows its inputs after a
+  // scan or two, and the overcurrent alarm trips above 3000 A.
+  tags.set('TEST_IN.BKR_2B_52A.stVal', { type: 'BOOL', value: false });
+  tags.set('TEST_IN.IA_2B.instMag.f', { type: 'REAL', value: 0 });
+  tags.set('HMI_Binaries.SEL_751_2C_2B_52A.stVal', { type: 'BOOL', value: false });
+  tags.set('HMI_Analogs.SEL_751_2C_2B_IA.instMag.f', { type: 'REAL', value: 0 });
+  tags.set('Logic.OC_ALARM_2B', { type: 'BOOL', value: false });
+  const solve = () => {
+    const ia = tags.get('TEST_IN.IA_2B.instMag.f').value;
+    tags.get('HMI_Binaries.SEL_751_2C_2B_52A.stVal').value = tags.get('TEST_IN.BKR_2B_52A.stVal').value;
+    tags.get('HMI_Analogs.SEL_751_2C_2B_IA.instMag.f').value = ia;
+    tags.get('Logic.OC_ALARM_2B').value = ia > 3000;
+  };
   tags.set('DAC.Manager.LastEventDescription', { type: 'STRING', value: 'Fault isolated between R932 and R87954; restoration offered from Alexandria at 7.40 A margin; awaiting operator acknowledge' });
   const files = new Set([`${project()}.exp`, 'Default.exp']);
   const commands = new Map();
@@ -342,6 +356,7 @@ function fakeRtac(host) {
       if (tag.type === 'BOOL' && typeof value !== 'boolean') throw Object.assign(new Error('HTTP 400: The format of data invalid.'), { status: 400 });
       if (tag.type !== 'STRING' && tag.type !== 'BOOL' && typeof value !== 'number') throw Object.assign(new Error('HTTP 400: The format of data invalid.'), { status: 400 });
       tag.value = value;
+      if (name.startsWith('TEST_IN.')) setTimeout(solve, 300);
       return null;
     },
     async createGroup(names) {
@@ -518,4 +533,20 @@ function demoRelayClient(device) {
   return fakeRelay(device);
 }
 
+/** The AcRTAC import half of loading a test copy (services/rtacTests.js),
+ *  as the Tools pane's import job would run it. */
+function demoAcrtacImporter(jobs) {
+  return {
+    async import(_files, { items, deviceType, firmware }) {
+      const job = jobs.start(`AcRTAC import: ${items[0].name}`, async (handle) => {
+        handle.log(`Importing ${items[0].name} into AcRTAC as ${deviceType} ${firmware}…`);
+        const { name } = await demoAcrtac('acrtac_import.py', { command: 'import_exp', name: items[0].name }, { job: handle });
+        return { results: [{ name, success: true }] };
+      });
+      return { job: job.id };
+    },
+  };
+}
+
+export { demoAcrtacImporter };
 export { demoAcrtac, demoBridge, demoCatalogClient, demoRdpCheck, demoRdpLaunch, demoRelayClient, demoRtacClient };

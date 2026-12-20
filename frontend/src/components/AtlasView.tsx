@@ -217,10 +217,22 @@ const DARK_SKIN = `<style id="atlas-dark">@media screen {
   .card.pulse h3 { color: var(--warn-ink); }
 }</style>`
 
+/* The app's scrollbars (index.css) restated for the frame, which does not
+   inherit the shell's stylesheet: thin ink-grey thumbs, no arrow buttons. */
+const SCROLLBAR_SKIN = `
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-button { display: none; }
+  ::-webkit-scrollbar-thumb {
+    min-height: 32px; border: 2px solid transparent; border-radius: 999px;
+    background: color-mix(in srgb, var(--ink) 18%, transparent) padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--ink) 32%, transparent); }`
+
 /** The theme-dependent half of the skin: token values, plus the dark remap. */
 function themeStyles(): string {
   const dark = document.documentElement.dataset.theme === 'dark' ? DARK_SKIN : ''
-  return `<style id="atlas-tokens">@media screen { ${skinTokens()} }</style>${dark}`
+  return `<style id="atlas-tokens">@media screen { ${skinTokens()}${SCROLLBAR_SKIN} }</style>${dark}`
 }
 
 /* A page that is an app rather than a document (the DAC simulator) opts out

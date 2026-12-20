@@ -293,20 +293,4 @@ function mailModel(mail) {
   };
 }
 
-/** Header and body parts for the index (attachments recurse in the caller). */
-function mailParts(mail) {
-  const header = [
-    mail.subject && `Subject: ${mail.subject}`,
-    mail.from && `From: ${mail.from}`,
-    mail.to && `To: ${mail.to}`,
-    mail.cc && `Cc: ${mail.cc}`,
-    mail.attachments.length && `Attachments: ${mail.attachments.map((a) => a.name).join(', ')}`,
-  ].filter(Boolean).join('\n');
-  const body = mail.text?.trim() ? mail.text : mail.html ? htmlToText(mail.html) : '';
-  return [
-    { where: 'header', text: header, unit: 'line' },
-    { where: 'body', text: body, unit: 'line' },
-  ].filter((p) => p.text);
-}
-
-export { attachmentLabels, mailModel, mailParts, readMail, rtfToHtml };
+export { attachmentLabels, mailModel, readMail, rtfToHtml };

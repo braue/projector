@@ -172,6 +172,8 @@ class SelFullText {
   /** path → { title, intro, folder, pages }, for indexes built with titles. */
   #docMeta = new Map();
   #prose = null;
+  /** page_meta.row → pages_content, for reading a page without a scan. */
+  #pageRows = null;
   #error = null;
 
   /**
@@ -213,6 +215,12 @@ class SelFullText {
       }
       const hasProse = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'page_meta'").get();
       this.#prose = hasProse ? db.prepare('SELECT prose FROM page_meta WHERE path = ? AND page = ?') : null;
+      const metaCols = hasProse ? new Set(db.prepare('PRAGMA table_info(page_meta)').all().map((c) => c.name)) : new Set();
+      this.#pageRows = metaCols.has('row')
+        ? db.prepare(`SELECT m.page AS page, c.c0 AS body FROM page_meta m JOIN pages_content c ON c.id = m.row
+                       WHERE m.path = ? AND m.page BETWEEN ? AND ? ORDER BY m.page`)
+        // An index from before 'row': correct, but it scans every page.
+        : db.prepare('SELECT page, body FROM pages WHERE path = ? AND page BETWEEN ? AND ? ORDER BY page');
     } catch (err) {
       // A truncated or half-written index should disable the feature, not take
       // the server down with it.
@@ -234,6 +242,7 @@ class SelFullText {
     this.#folders = [];
     this.#docMeta = new Map();
     this.#prose = null;
+    this.#pageRows = null;
   }
 
   status() {
@@ -358,6 +367,43 @@ class SelFullText {
       .sort((a, b) => a.hits[0].rank - b.hits[0].rank);
 
     return { available: true, groups };
+  }
+
+  /**
+   * Documents whose file name or title holds every word, best first: "487E
+   * instruction manual" → the SEL-487E manual. Across every type, for callers
+   * that know the document and want its path (the Copilot agent).
+   */
+  findDocuments(query, { limit = 12 } = {}) {
+    if (!this.#db) return [];
+    const words = nameWords(query);
+    if (!words.length) return [];
+    const hits = [];
+    for (const [docPath, meta] of this.#docMeta) {
+      const name = path.basename(docPath);
+      const byName = nameRank(name, words);
+      const haystack = `${name} ${meta.title ?? ''} ${meta.folder}`.toLowerCase().replace(/\bsel-?(?=\w)/g, '');
+      const byAll = words.every((w) => haystack.includes(w)) ? 4 : null;
+      const rank = byName ?? byAll;
+      if (rank !== null) hits.push({ path: docPath, name, title: meta.title, folder: meta.folder, pages: meta.pages, rank });
+    }
+    hits.sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name, undefined, { numeric: true }));
+    return hits.slice(0, limit);
+  }
+
+  /**
+   * Pages `from`..`from + count - 1` of one document, as indexed text (blank
+   * pages were never indexed, so a range can come back shorter). Null when
+   * the document is not in the index.
+   */
+  readPages(docPath, from = 1, count = 1) {
+    if (!this.#db) return null;
+    const meta = this.#docMeta.get(docPath);
+    if (!meta) return null;
+    const first = Math.max(1, Math.floor(Number(from) || 1));
+    const last = first + Math.max(1, Math.floor(Number(count) || 1)) - 1;
+    const pages = this.#pageRows.all(docPath, first, last).map((r) => ({ page: Number(r.page), text: clean(r.body) }));
+    return { path: docPath, title: meta.title, folder: meta.folder, pages };
   }
 
   /** Documents of one type whose file name matches, best first. */

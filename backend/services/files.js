@@ -822,6 +822,40 @@ class FilesService {
   }
 
   /**
+   * Give a file that arrived on disk without the app (the Copilot agent
+   * created it) its first version: the note, the time, and a committed copy,
+   * as an upload would have. A no-op for a file that already has a note.
+   */
+  adoptNew(relPath, note) {
+    const trimmedNote = requireNote(note);
+    return this.#serialized(async () => {
+      assertMutable(relPath);
+      const absolute = this.#resolve(relPath);
+      const info = await statOrNull(absolute);
+      if (!info?.isFile()) throw httpError(404, `no such file: ${relPath}`);
+      const dir = path.dirname(absolute);
+      const name = path.basename(absolute);
+      const records = await this.#loadRecords(dir, { forWrite: true });
+      if (records[name]?.note) return;
+      records[name] = {
+        ...(records[name] ?? {}),
+        at: Date.now(),
+        note: trimmedNote,
+        history: records[name]?.history ?? [],
+        stat: statOf(info),
+      };
+      try {
+        await mkdir(path.join(dir, COMMITTED_DIR), { recursive: true });
+        await copyFile(absolute, path.join(dir, COMMITTED_DIR, name));
+      } catch (err) {
+        console.warn(`could not keep a committed copy of ${name}: ${err?.message ?? err}`);
+      }
+      await this.#saveRecords(dir, records);
+      this.#changed(relPath);
+    });
+  }
+
+  /**
    * Commit a working copy's in-place edits as a NEW VERSION: the committed
    * copy (when one exists — only entries that predate committed copies lack
    * one) archives as the superseded version, the live bytes become the

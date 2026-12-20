@@ -7,8 +7,8 @@ import { useDismiss } from '../lib/useDismiss'
 import type { ToolJob } from '../types'
 import { Spinner } from './ui'
 
-// Everything the backend is working on, in one place: a small button in the
-// bottom-right corner that appears once there is any background work, and
+// Everything the backend is working on, in one place: a button at the right
+// of the title bar, always there ("No tasks" when idle), that
 // opens a list of it — tool runs, AcRTAC downloads/imports/opens, uploads.
 // It is the ONLY place work in progress shows: the file tree draws files,
 // never spinners or pending rows; a failed download is retried from here.
@@ -62,15 +62,15 @@ export function TasksPopover() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, failed.length])
 
-  if (!jobs.length) return null
-
   const newestFirst = [...jobs].reverse()
   // The words always say what happened; red only means "not looked at yet".
-  const summary = running.length
-    ? `${running.length} running`
-    : failed.length
-      ? `${failed.length} failed${jobs.length > failed.length ? ` · ${jobs.length - failed.length} done` : ''}`
-      : `${jobs.length} done`
+  const summary = !jobs.length
+    ? 'No tasks'
+    : running.length
+      ? `${running.length} running`
+      : failed.length
+        ? `${failed.length} failed${jobs.length > failed.length ? ` · ${jobs.length - failed.length} done` : ''}`
+        : `${jobs.length} done`
 
   return (
     <div className="tasks" ref={wrap}>
@@ -84,7 +84,12 @@ export function TasksPopover() {
               </button>
             )}
           </div>
-          {action.error && <div className="tasks-error">{action.error}</div>}
+          {action.error && <div className="tasks-alert">{action.error}</div>}
+          {!jobs.length && (
+            <div className="tasks-none">
+              Nothing running. RTAC reads, uploads and exports, AcRTAC downloads and tool runs show up here.
+            </div>
+          )}
           <ul className="tasks-list">
             {newestFirst.map((job) => {
               const isOpen = expanded === job.id
@@ -128,11 +133,11 @@ export function TasksPopover() {
         </div>
       )}
       <button
-        className={`tasks-button${unseenFailures.length && !running.length ? ' bad' : ''}`}
+        className={`titlebar-pill tasks-button${unseenFailures.length && !running.length ? ' bad' : ''}`}
         onClick={() => setOpen((value) => !value)}
         title={open ? 'Hide tasks' : 'Show tasks'}
       >
-        {running.length ? <Spinner /> : failed.length ? <span>✕</span> : <span>✓</span>}
+        {running.length ? <Spinner /> : failed.length ? <span>✕</span> : jobs.length ? <span>✓</span> : null}
         <span>{summary}</span>
       </button>
     </div>

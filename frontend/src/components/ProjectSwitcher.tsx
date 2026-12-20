@@ -5,7 +5,7 @@ import { useDismiss } from '../lib/useDismiss'
 
 import { InlineNameForm, RowAction, Tag } from './ui'
 
-// The margin's title and its dropdown for projects: pick one, rename, archive or delete from the
+// The title bar's project picker and its dropdown: pick one, rename, archive or delete from the
 // hover actions on each row, or create a new one from the "+" row at the
 // bottom, which turns into an inline name input. Archived projects (no longer
 // in active development) sit in a collapsed "Archive" section below the
@@ -20,6 +20,7 @@ export function ProjectSwitcher({
   onRename,
   onDelete,
   onArchive,
+  openRequest = 0,
 }: {
   /** The open project, or null — the window starts with none. */
   current: string | null
@@ -30,6 +31,8 @@ export function ProjectSwitcher({
   onRename: (name: string, nextName: string) => Promise<void>
   onDelete: (name: string) => void
   onArchive: (name: string, archive: boolean) => void
+  /** Bumped to open the menu from elsewhere (the empty sidebar's prompt). */
+  openRequest?: number
 }) {
   const [open, setOpen] = useState(false)
   // The InlineNameForm owns the value and any commit error; these just mark
@@ -43,7 +46,11 @@ export function ProjectSwitcher({
   // upgrade actually took. It cannot change while the process runs, so it is
   // fetched once rather than tied to the menu.
   const [version, setVersion] = useState<string | null>(null)
-  const wrap = useDismiss<HTMLDivElement>(open, () => setOpen(false))
+  const wrap = useDismiss<HTMLDivElement>(open, () => setOpen(false), { escape: true })
+
+  useEffect(() => {
+    if (openRequest) setOpen(true)
+  }, [openRequest])
 
   useEffect(() => {
     appVersion().then(setVersion, () => {})

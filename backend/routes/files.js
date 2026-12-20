@@ -9,7 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { formatOf, mimeOf } from '../lib/extract/index.js';
-import { innerParts, resolveInner, viewModel } from '../lib/extract/views.js';
+import { pdfPages } from '../lib/extract/pdf.js';
+import { resolveInner, viewModel } from '../lib/extract/views.js';
 import { httpError, requireQuery } from '../lib/http.js';
 import { openWithOs } from '../lib/openWithOs.js';
 import { Router, uploads } from '../lib/router.js';
@@ -21,6 +22,11 @@ const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
  *  should not re-read either. */
 const MAX_CACHED_VIEWS = 6;
 const views = new Map();
+
+/** PDF page texts kept for find: each keystroke searches again, and a
+ *  600-page drawing set should be read once, not per keystroke. */
+const MAX_CACHED_PDFS = 4;
+const pdfTexts = new Map();
 
 /** `?inner=` — the JSON chain of steps into a container (zip entry names,
  *  mail attachment indexes); absent = the tree entry itself. */
@@ -36,30 +42,36 @@ function innerChain(req) {
   throw httpError(400, 'inner must be a JSON array of steps');
 }
 
-/** The view model for a path + chain, cached by the file's stat identity. */
-async function cachedView(absolute, name, chain) {
+/** `make(bytes)` for a path + chain, kept in `cache` (newest last, at most
+ *  `max`) by the file's stat identity, so an edited file is read again. */
+async function cached(cache, max, absolute, chain, make) {
   const info = await stat(absolute);
   const key = `${absolute}|${info.mtimeMs}|${info.size}|${JSON.stringify(chain)}`;
-  const hit = views.get(key);
+  const hit = cache.get(key);
   if (hit) {
-    views.delete(key);
-    views.set(key, hit);
+    cache.delete(key);
+    cache.set(key, hit);
     return hit;
   }
-  const work = readFile(absolute).then((bytes) => viewModel(name, bytes, chain));
-  views.set(key, work);
-  work.catch(() => views.delete(key));
-  while (views.size > MAX_CACHED_VIEWS) views.delete(views.keys().next().value);
+  const work = readFile(absolute).then(make);
+  cache.set(key, work);
+  work.catch(() => cache.delete(key));
+  while (cache.size > max) cache.delete(cache.keys().next().value);
   return work;
 }
 
-/** Text parts of an entry, or of an inner file within it. */
-async function partsFor(index, files, entryPath, chain) {
-  const read = await index.partsOf(entryPath);
-  if (!chain.length) return read;
-  const absolute = await files.rawPath(entryPath);
-  const { labels } = await resolveInner(path.basename(entryPath), await readFile(absolute), chain);
-  return { ...read, parts: innerParts(read.parts, labels) };
+/** The view model for a path + chain. */
+function cachedView(absolute, name, chain) {
+  return cached(views, MAX_CACHED_VIEWS, absolute, chain, (bytes) => viewModel(name, bytes, chain));
+}
+
+/** The page texts of a PDF entry, or of a PDF inside one (?inner=). */
+function cachedPdfPages(absolute, name, chain) {
+  return cached(pdfTexts, MAX_CACHED_PDFS, absolute, chain, async (bytes) => {
+    const inner = await resolveInner(name, bytes, chain);
+    if (formatOf(inner.name) !== 'pdf') throw httpError(400, 'not a PDF');
+    return (await pdfPages(inner.bytes)).pages;
+  });
 }
 
 /** A body's `paths`: a non-empty list of tree paths. */
@@ -78,30 +90,8 @@ function fileRoutes(resolve) {
   const upload = uploads({ disk: true, maxFileSize: MAX_UPLOAD_BYTES, maxFiles: 100 });
 
   router.get('/', async (req, res) => {
-    const { files, artifacts, index } = await resolve(req);
-    // A reload is also the index's cue, for when the folder watcher is down.
-    index.schedule();
+    const { files, artifacts } = await resolve(req);
     res.json({ tree: await files.tree((name, isDirectory) => artifacts.kindOf(name, isDirectory)) });
-  });
-
-  // Search inside every file of the project: the tree filter's content half.
-  router.get('/search', async (req, res) => {
-    res.json(await (await resolve(req)).index.search(requireQuery(req, 'q')));
-  });
-
-  router.get('/index', async (req, res) => {
-    const { index } = await resolve(req);
-    await index.start();
-    res.json(index.status());
-  });
-
-  // The text read out of one file (or an inner file, ?inner=): located
-  // parts, plus whether OCR is still to come.
-  router.get('/parts', async (req, res) => {
-    const { files, index } = await resolve(req);
-    const entryPath = requireQuery(req, 'path');
-    index.prioritize(entryPath);
-    res.json(await partsFor(index, files, entryPath, innerChain(req)));
   });
 
   // What the preview pane draws for formats it shows in-app (workbook grid,
@@ -207,23 +197,16 @@ function fileRoutes(resolve) {
   // answer is page numbers with the line each hit sits in; the viewer jumps
   // by reloading at `#page=N`. `q` omitted just reads the document (the bar
   // warms it on open, so the first keystroke does not wait on extraction).
-  // The pages are the index's, so a scanned set is searchable once OCR has
-  // read it; `ocr: 'pending'` says that is still to come.
+  // Only the PDF's own text layer is searched: a scanned page has none.
   router.get('/pdf-search', async (req, res) => {
-    const { files, index } = await resolve(req);
+    const { files } = await resolve(req);
     const entryPath = requireQuery(req, 'path');
     const chain = innerChain(req);
-    if (!chain.length && formatOf(entryPath) !== 'pdf') throw httpError(400, 'not a PDF');
-    index.prioritize(entryPath);
-    const { parts, meta, ocr } = await partsFor(index, files, entryPath, chain);
-    const pageParts = parts.filter((p) => /^p\. \d+$/.test(p.where));
-    const count = meta?.pages && !chain.length
-      ? meta.pages
-      : pageParts.reduce((n, p) => Math.max(n, Number(p.where.slice(3))), 0);
-    const pages = Array.from({ length: count }, () => '');
-    for (const p of pageParts) pages[Number(p.where.slice(3)) - 1] = p.text;
+    const name = path.basename(entryPath);
+    if (!chain.length && formatOf(name) !== 'pdf') throw httpError(400, 'not a PDF');
+    const pages = await cachedPdfPages(await files.rawPath(entryPath), name, chain);
     const query = typeof req.query.q === 'string' ? req.query.q : '';
-    res.json({ ...searchPages(pages, query), ocr });
+    res.json(searchPages(pages, query));
   });
 
   router.post('/open', async (req, res) => {

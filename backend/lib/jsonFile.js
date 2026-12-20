@@ -1,4 +1,4 @@
-// One JSON document on disk — the machine-global stores (todos, hours, tool
+// One JSON document on disk — the machine-global stores (todos, tool
 // settings, the test network's bench table) are each exactly this, so the two rules
 // they all need live here once:
 //

@@ -12,7 +12,7 @@
 //
 // State is a data directory of self-contained projects (each one versioned
 // file tree of artifacts, documents, and notes) plus a few machine-global
-// stores (todos, hours, settings), the AcRTAC catalog and the SEL document
+// stores (todos, settings), the AcRTAC catalog and the SEL document
 // library. The data directory is a parameter because the packaged app must
 // write under the user's profile, not into Program Files.
 
@@ -21,20 +21,20 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createAcRtacClient } from './lib/acrtac/pythonClient.js';
-import { shutdownOcr } from './lib/extract/ocr.js';
 import { EventHub } from './lib/events.js';
 import { Router, createServer, serveStatic } from './lib/router.js';
 import { DEFAULT_SEL_ROOT, INDEX_FILENAME } from './lib/selPaths.js';
 import { acrtacRoutes } from './routes/acrtac.js';
+import { agentRoutes } from './routes/agent.js';
 import { eventRoutes, jobRoutes } from './routes/jobs.js';
-import { hourRoutes } from './routes/hours.js';
 import { projectRoutes } from './routes/projects.js';
 import { selRoutes } from './routes/sel.js';
 import { settingsRoutes } from './routes/settings.js';
 import { testNetworkRoutes } from './routes/testNetwork.js';
+import { rtacTestRoutes } from './routes/rtacTests.js';
 import { todoRoutes } from './routes/todos.js';
 import { toolsRoutes } from './routes/tools.js';
-import { HoursService } from './services/hours.js';
+import { AgentService } from './services/agent.js';
 import { JobRegistry } from './services/jobs.js';
 import { ProjectsService } from './services/projects.js';
 import { RtacCatalog } from './services/rtacCatalog.js';
@@ -44,6 +44,7 @@ import { SettingsService } from './services/settings.js';
 import { RemoteDesktopService } from './services/remoteDesktop.js';
 import { RelayService } from './services/relay.js';
 import { RtacService } from './services/rtac.js';
+import { RtacTestService } from './services/rtacTests.js';
 import { TestNetworkService } from './services/testNetwork.js';
 import { TodosService } from './services/todos.js';
 import { createTools } from './services/tools/index.js';
@@ -113,14 +114,21 @@ export async function startServer(options = {}) {
   const selText = new SelFullText();
   selText.open(selIndex);
   // Background work and change notices are machine-global: one job registry
-  // for everything slow, one event stream to the window. Hours and todos sit
-  // at the top of the data directory rather than inside a project.
+  // for everything slow, one event stream to the window. Todos sit at the
+  // top of the data directory rather than inside a project.
   const events = new EventHub();
   const jobs = new JobRegistry({ events });
-  const hours = new HoursService({ file: path.join(dataDir, 'hours.json'), events });
   const todos = new TodosService({ file: path.join(dataDir, 'todos.json'), events });
-  const projects = new ProjectsService({ dataDir, catalog, jobs, events, hours, todos });
+  const projects = new ProjectsService({ dataDir, catalog, jobs, events, todos });
   await projects.init();
+  // The Copilot agent: its runtime starts on first use, not here.
+  // DRAFT: PROJECTOR_AGENT_DEMO=1 plays a scripted agent (no sign-in needed).
+  const agentDemo = process.env.PROJECTOR_AGENT_DEMO ? await import('./services/agentDemo.js') : null;
+  const agent = new AgentService({
+    projects, events, log, selText,
+    ...(agentDemo ? { loadSdk: async () => agentDemo.demoAgentSdk } : {}),
+  });
+  projects.onRelease = (name) => agent.forget(name);
   const settings = new SettingsService({ dataDir });
   const testNetwork = new TestNetworkService({
     dataDir, events, settings,
@@ -147,6 +155,10 @@ export async function startServer(options = {}) {
   testNetwork.relays = relay;
   testNetwork.pcs = remoteDesktop;
   testNetwork.rtacs = rtac;
+  // RTAC testing: plans run on bench RTACs, for the window and Copilot.
+  const rtacTests = new RtacTestService({ projects, rtac, jobs, dataDir, acrtac: demo ? demo.demoAcrtacImporter(jobs) : tools.acrtac });
+  agent.rtacTests = rtacTests;
+  agent.testNetwork = testNetwork;
 
   // The database list can take a while (it spawns the Python bridge) and the
   // server is useful without it — projects on disk are fully browsable — so
@@ -180,12 +192,13 @@ export async function startServer(options = {}) {
   app.use('/api/events', eventRoutes(events, jobs));
   app.use('/api/jobs', jobRoutes(jobs));
   app.use('/api/acrtac', acrtacRoutes(catalog));
+  app.use('/api/agent', agentRoutes(agent));
   app.use('/api/projects', projectRoutes(projects));
   app.use('/api/sel', selRoutes(selLibrary, selText));
   app.use('/api/todos', todoRoutes(todos));
-  app.use('/api/hours', hourRoutes(hours));
   app.use('/api/settings', settingsRoutes(settings));
   app.use('/api/test-network', testNetworkRoutes(testNetwork, rtac, relay, remoteDesktop));
+  app.use('/api/rtac-tests', rtacTestRoutes(rtacTests));
   app.use('/api/tools', toolsRoutes(tools, projects));
 
   // The API always speaks JSON, including for failures the routers never see.
@@ -222,10 +235,10 @@ export async function startServer(options = {}) {
     close: () =>
       new Promise((resolve) => {
         tools.terminal.closeAll();
+        agent.close();
         relay.closeAll();
         events.closeAll();
         projects.close();
-        shutdownOcr();
         const done = setTimeout(resolve, 2000);
         server.close(() => {
           clearTimeout(done);

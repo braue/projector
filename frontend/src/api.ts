@@ -16,15 +16,11 @@ import type {
   SearchResults,
   SwsetGenerateResult,
   SwsetModel,
-  Hours,
   Todo,
   TodoFields,
   TodoStatus,
   ToolJob,
-  ContentSearch,
-  FileParts,
   FileViewModel,
-  IndexStatus,
   InnerChain,
 } from './types'
 
@@ -86,23 +82,6 @@ export async function moveTodo(id: string, status: TodoStatus, before: string | 
 
 export async function clearDoneTodos(): Promise<Todo[]> {
   return (await send<{ todos: Todo[] }>('/api/todos/clear-done', 'POST')).todos
-}
-
-/**
- * Billable hours — machine-global, like the todo list: a budget per project
- * and hours per project per day. Writes are one cell at a time and return
- * the whole store.
- */
-export function fetchHours(): Promise<Hours> {
-  return get('/api/hours')
-}
-
-export function setDayHours(date: string, project: string, hours: number): Promise<Hours> {
-  return send('/api/hours/day', 'PUT', { date, project, hours })
-}
-
-export function setBudgetHours(project: string, hours: number): Promise<Hours> {
-  return send('/api/hours/budget', 'PUT', { project, hours })
 }
 
 /** Machine settings — tool paths and window preferences, never credentials.
@@ -348,23 +327,9 @@ function fileParams(path: string, inner: InnerChain): URLSearchParams {
   return params
 }
 
-/** Search the text of every file in the project (the tree filter's other half). */
-export function searchProjectContent(project: string, query: string): Promise<ContentSearch> {
-  return get(`${base(project)}/files/search?${new URLSearchParams({ q: query })}`)
-}
-
-export function fetchIndexStatus(project: string): Promise<IndexStatus> {
-  return get(`${base(project)}/files/index`)
-}
-
 /** What the in-app viewer draws for a file (or a file inside a zip/email). */
 export function fetchFileView(project: string, path: string, inner: InnerChain = []): Promise<FileViewModel> {
   return get(`${base(project)}/files/view?${fileParams(path, inner)}`)
-}
-
-/** The text read out of a file — OCR included once it has run. */
-export function fetchFileParts(project: string, path: string, inner: InnerChain = []): Promise<FileParts> {
-  return get(`${base(project)}/files/parts?${fileParams(path, inner)}`)
 }
 
 /** Raw bytes of a file or of a file inside a container, typed by its name. */
@@ -1205,3 +1170,68 @@ export function parseSwsetProjectFile(project: string, path: string): Promise<Sw
 }
 
 
+
+// --- the Copilot agent (backend services/agent.js) ---------------------------
+
+export type AgentStatus = 'idle' | 'working' | 'waiting' | 'error'
+
+export type AgentItem =
+  | { id: string; at: number; type: 'user'; text: string }
+  | { id: string; at: number; type: 'assistant'; messageId: string; text: string; done: boolean }
+  | { id: string; at: number; type: 'tool'; toolCallId: string; name: string; summary: string; state: 'running' | 'done' | 'failed'; error?: string | null }
+  | {
+    id: string; at: number; type: 'permission'; requestId: string; kind: string; title: string
+    detail: string | null; note: string | null; canSession: boolean; state: 'pending' | 'approved' | 'denied'
+  }
+  | { id: string; at: number; type: 'versions'; paths: string[]; note: string }
+  | { id: string; at: number; type: 'error'; text: string }
+
+export interface AgentChat {
+  status: AgentStatus
+  model: string | null
+  title: string | null
+  items: AgentItem[]
+}
+
+export interface AgentSignIn {
+  available: boolean
+  authenticated: boolean
+  login: string | null
+  message: string | null
+}
+
+const agentChatUrl = (project: string) => `/api/agent/chats/${encodeURIComponent(project)}`
+
+export const agentSignIn = () => get<AgentSignIn>('/api/agent/status')
+export const agentModels = () => get<{ models: { id: string; label: string }[] }>('/api/agent/models').then((r) => r.models)
+export const agentStatuses = () => get<{ statuses: Record<string, AgentStatus> }>('/api/agent/statuses').then((r) => r.statuses)
+export const agentChat = (project: string) => get<AgentChat>(agentChatUrl(project))
+export const agentSend = (project: string, body: { text: string; model: string | null; allowAll: boolean }) =>
+  send<{ ok: true }>(`${agentChatUrl(project)}/messages`, 'POST', body)
+export const agentAllowAll = (project: string, on: boolean) =>
+  send<{ ok: true }>(`${agentChatUrl(project)}/allow-all`, 'POST', { on })
+export const agentAbort = (project: string) => send<{ ok: true }>(`${agentChatUrl(project)}/abort`, 'POST')
+export const agentDecide = (project: string, requestId: string, decision: 'once' | 'session' | 'deny') =>
+  send<{ ok: true }>(`${agentChatUrl(project)}/permissions/${encodeURIComponent(requestId)}`, 'POST', { decision })
+export const agentReset = (project: string) => send<{ ok: true }>(agentChatUrl(project), 'DELETE')
+
+// --- RTAC testing (backend/services/rtacTests.js) ---------------------------
+
+export interface RtacTestPlanSummary {
+  title: string
+  device: string | null
+  /** The RTAC export a run loads first (when the RTAC is not already running it). */
+  rtac: string | null
+  tests: number
+}
+
+/** A test plan's title, its RTAC and how many tests it holds; throws with the
+ *  plan's first problem when it does not parse. */
+export function fetchRtacTestPlan(project: string, path: string): Promise<RtacTestPlanSummary> {
+  return get(`/api/rtac-tests/plan?project=${encodeURIComponent(project)}&path=${encodeURIComponent(path)}`)
+}
+
+/** Run plan `path` on `device` as a job; the report lands at `report`. */
+export function runRtacTest(project: string, path: string, device: string): Promise<{ job: string; report: string }> {
+  return send('/api/rtac-tests/run', 'POST', { project, plan: path, device })
+}

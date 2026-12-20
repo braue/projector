@@ -93,13 +93,10 @@ function usePaneWidth(key: string, { min, max, fallback }: PaneConfig, floor?: (
   return { width, startResize }
 }
 
-/** The margin: the project, its filter, its tree and the pane links (never
- *  narrower than the links need to sit on one line). Its
- *  own key — the old sidebar width saved before the margin was too narrow
- *  for the project title. */
-export function useMarginWidth(margin: React.RefObject<HTMLElement | null>) {
-  const nav = useCallback(() => margin.current?.querySelector<HTMLElement>('.margin-nav'), [margin])
-  return usePaneWidth('marginWidth', { min: 240, max: 560, fallback: 300 }, nav)
+/** The explorer sidebar. Its key is still 'marginWidth', from when it was the
+ *  margin, so a width dragged before the workbench carries over. */
+export function useMarginWidth() {
+  return usePaneWidth('marginWidth', { min: 240, max: 560, fallback: 300 })
 }
 
 /** The tools list. */

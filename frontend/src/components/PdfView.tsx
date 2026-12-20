@@ -1,55 +1,44 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 
 import { fileRawUrl, searchPdfFile } from '../api'
 import { errorMessage } from '../lib/errors'
 import { useDebounced } from '../lib/useDebounced'
 import type { PdfMatch } from '../types'
 import { FindBar, findCount, useFindBox } from './FindBar'
+import type { PdfTarget } from './PdfPages'
 
-// PDFs render in the preview pane with Chromium's built-in viewer (scroll,
-// zoom, print) — the app and its backend share one loopback origin, so an
-// <iframe> at the raw-bytes endpoint is same-origin and needs no plugin or
-// dependency. Archived versions address by their real `.versions/…` path,
-// which the endpoint serves like any other file.
-//
-// FIND (Ctrl+F) is ours, because the viewer's is not reachable: the desktop
-// build has no browser find bar to lend it, and the viewer will not highlight
-// a word asked for through the URL (`#search=` does nothing; only `#page=`
-// lands). So the backend reads the document's text and answers with PAGES —
-// each hit listed with the line it sits in — and picking one moves the
-// viewer there. A page number is the actionable answer in a drawing set
-// anyway; the snippet is what tells you which hit is the one you want.
-//
-// Moving the viewer means RELOADING it at the new fragment: Chromium reads
-// `#page=` when the document loads and ignores it afterwards, so the iframe
-// is keyed by page. Same page, same key, no reload — stepping through three
-// hits on one page never reloads anything.
+/** The viewer and pdf.js load the first time a PDF is opened, not with the
+ *  app. */
+const LazyPdfPages = lazy(() => import('./PdfPages').then((m) => ({ default: m.PdfPages })))
 
-export function PdfView({
-  project,
-  path,
-  name,
-  seed,
-}: {
-  project: string
-  path: string
-  name: string
-  /** Open find on this term (a content hit clicked in the tree). */
-  seed?: string
-}) {
-  const { open, term, setTerm, inputRef, closeFind } = useFindBox(true, seed ?? '')
+export function PdfPages(props: { url: string; target?: PdfTarget | null; highlight?: string }) {
+  return (
+    <Suspense fallback={<div className="pane-message">Loading…</div>}>
+      <LazyPdfPages {...props} />
+    </Suspense>
+  )
+}
+
+// PDFs render with the app's own viewer (PdfPages: pdf.js pages, our
+// toolbar), at the raw-bytes endpoint. Archived versions address by their
+// real `.versions/…` path, which the endpoint serves like any other file.
+//
+// FIND (Ctrl+F): the backend reads the document's text and answers with
+// PAGES — each hit listed with the line it sits in — and picking one scrolls
+// the viewer there, where the term is highlighted on the page. A page number
+// is the actionable answer in a drawing set anyway; the snippet is what
+// tells you which hit is the one you want.
+
+export function PdfView({ project, path }: { project: string; path: string }) {
+  const { open, term, setTerm, inputRef, closeFind } = useFindBox(true)
   const [matches, setMatches] = useState<PdfMatch[]>([])
   const [total, setTotal] = useState(0)
   const [at, setAt] = useState(0)
-  const [page, setPage] = useState<number | null>(null)
+  const [target, setTarget] = useState<PdfTarget | null>(null)
   const [reading, setReading] = useState(false)
   // A scanned drawing set is images of paper: there is nothing to search,
   // which is worth saying rather than answering every term with "none".
   const [textless, setTextless] = useState(false)
-  // Scanned pages are read by OCR in the background; until then, say so
-  // rather than "no text", and ask again.
-  const [ocrPending, setOcrPending] = useState(false)
-  const [ocrEpoch, setOcrEpoch] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const needle = useDebounced(term.trim(), 220)
 
@@ -61,20 +50,13 @@ export function PdfView({
     if (!open) return
     let live = true
     setError(null)
-    let timer = 0
     searchPdfFile(project, path, '')
-      .then((result) => {
-        if (!live) return
-        setTextless(result.hasText === false)
-        setOcrPending(result.ocr === 'pending')
-        if (result.ocr === 'pending') timer = window.setTimeout(() => setOcrEpoch((n) => n + 1), 2500)
-      })
+      .then((result) => live && setTextless(result.hasText === false))
       .catch((err) => live && setError(errorMessage(err)))
     return () => {
       live = false
-      window.clearTimeout(timer)
     }
-  }, [open, project, path, ocrEpoch])
+  }, [open, project, path])
 
   useEffect(() => {
     if (!open || !needle) {
@@ -94,21 +76,21 @@ export function PdfView({
         setTotal(result.total)
         setAt(0)
         // A search lands you on its first hit, the way every find does.
-        if (result.matches.length) setPage(result.matches[0].page)
+        if (result.matches.length) setTarget((t) => ({ page: result.matches[0].page, seq: (t?.seq ?? 0) + 1 }))
       })
       .catch((err) => live && setError(errorMessage(err)))
       .finally(() => live && setReading(false))
     return () => {
       live = false
     }
-  }, [open, needle, project, path, ocrPending])
+  }, [open, needle, project, path])
 
   const goTo = useCallback(
     (index: number) => {
       if (!matches.length) return
       const next = (index + matches.length) % matches.length
       setAt(next)
-      setPage(matches[next].page)
+      setTarget((t) => ({ page: matches[next].page, seq: (t?.seq ?? 0) + 1 }))
     },
     [matches],
   )
@@ -120,21 +102,10 @@ export function PdfView({
     [needle, reading, matches.length, at],
   )
 
-  // Everything the viewer is told, in one string: the page rides in the
-  // fragment, and the same string keys the frame, so a page change is a
-  // reload and everything else is not.
-  const src = `${fileRawUrl(project, path)}${page ? `#page=${page}` : ''}`
+  const src = fileRawUrl(project, path)
 
   return (
     <main className="preview pdf-view">
-      <header className="preview-header">
-        <div className="preview-title-row">
-          <h2>{name}</h2>
-        </div>
-        <div className="preview-subtitle">
-          <span className="mono">{path}</span>
-        </div>
-      </header>
       {open && (
         <FindBar
           inputRef={inputRef}
@@ -147,8 +118,6 @@ export function PdfView({
         >
           {error ? (
             <div className="find-note">{error}</div>
-          ) : ocrPending && !matches.length ? (
-            <div className="find-note">Reading scanned pages…</div>
           ) : textless && !matches.length ? (
             <div className="find-note">
               No text in this PDF.
@@ -183,14 +152,7 @@ export function PdfView({
           ) : null}
         </FindBar>
       )}
-      <div className="preview-scroll">
-        <iframe
-          className="pdf-frame"
-          key={`${project}:${src}`}
-          title={name}
-          src={src}
-        />
-      </div>
+      <PdfPages key={src} url={src} target={target} highlight={open ? needle : ''} />
     </main>
   )
 }
