@@ -12,8 +12,8 @@
     "build": "npm --prefix frontend run build",
     "app": "npm run build && electron .",
     "app:dev": "electron .",
-    "dist": "node tools/patch-nsis-uninstaller.mjs && npm run build && electron-builder --win",
-    "dist:dir": "node tools/patch-nsis-uninstaller.mjs && npm run build && electron-builder --win --dir",
+    "dist": "node tools/patch-nsis-uninstaller.mjs && node tools/copilot-runtime-win.mjs && npm run build && electron-builder --win",
+    "dist:dir": "node tools/patch-nsis-uninstaller.mjs && node tools/copilot-runtime-win.mjs && npm run build && electron-builder --win --dir",
     "sel:index": "node tools/build-sel-index.mjs",
     "check:registry": "node tools/check-registry.mjs",
     "version:patch": "npm version patch --no-git-tag-version",
@@ -47,6 +47,7 @@
       "frontend/dist/**/*",
       "!backend/data/**",
       "!backend/test/**",
+      "!backend/node_modules/@microsoft/copilot-sdk-{darwin,linux,linuxmusl,win32-arm64}*/**",
       "!**/*.map",
       "!**/{.eslintrc,.editorconfig,.prettierrc,tsconfig.json,*.md}"
     ],
