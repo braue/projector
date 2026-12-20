@@ -111,6 +111,9 @@ function backendOptions() {
     // SQLite can open it as a real file. From source, server.js defaults to
     // the repo-root copy that `npm run sel:index` writes.
     selIndex: app.isPackaged ? path.join(process.resourcesPath, INDEX_FILENAME) : undefined,
+    // The agent kit's launcher runs its script with this executable as Node
+    // (ELECTRON_RUN_AS_NODE), so the machine needs no Node of its own.
+    nodeExe: process.execPath,
   };
 }
 
@@ -262,6 +265,10 @@ function buildMenu() {
 // overlay at the right of the page's title bar, tinted by the page to match
 // its theme; on macOS as the traffic lights inset at the left.
 const TITLE_BAR_HEIGHT = 40;
+// The controls stop one pixel short: the page's title bar ends in a hairline
+// (border-bottom) that an overlay of the full height would paint over, so the
+// line would break off under the controls.
+const OVERLAY_HEIGHT = TITLE_BAR_HEIGHT - 1;
 // The dark theme's chrome — the default until the page says otherwise.
 const DEFAULT_CHROME = { color: '#0d1015', symbolColor: '#e6edf3' };
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -270,7 +277,7 @@ function titleBarOptions() {
   if (process.platform === 'darwin') {
     return { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 12, y: 10 } };
   }
-  return { titleBarStyle: 'hidden', titleBarOverlay: { ...DEFAULT_CHROME, height: TITLE_BAR_HEIGHT } };
+  return { titleBarStyle: 'hidden', titleBarOverlay: { ...DEFAULT_CHROME, height: OVERLAY_HEIGHT } };
 }
 
 // The theme flipped: re-tint the overlay so the controls sit on the page's
@@ -282,7 +289,7 @@ ipcMain.on('shell:titlebar-colors', (event, colors) => {
   const symbolColor = String(colors?.symbolColor ?? '');
   if (!HEX.test(color) || !HEX.test(symbolColor)) return;
   try {
-    win.setTitleBarOverlay({ color, symbolColor, height: TITLE_BAR_HEIGHT });
+    win.setTitleBarOverlay({ color, symbolColor, height: OVERLAY_HEIGHT });
     win.setBackgroundColor(color);
   } catch {
     // An overlay the platform cannot re-tint keeps its first colours.

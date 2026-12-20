@@ -17,6 +17,7 @@
 // write under the user's profile, not into Program Files.
 
 import { readFileSync } from 'node:fs';
+import { rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -35,6 +36,7 @@ import { rtacTestRoutes } from './routes/rtacTests.js';
 import { todoRoutes } from './routes/todos.js';
 import { toolsRoutes } from './routes/tools.js';
 import { AgentService } from './services/agent.js';
+import { AgentKit } from './services/agentKit.js';
 import { JobRegistry } from './services/jobs.js';
 import { ProjectsService } from './services/projects.js';
 import { RtacCatalog } from './services/rtacCatalog.js';
@@ -90,6 +92,9 @@ function readVersion() {
  *                                     app passes the copy the installer put in
  *                                     resources/; from source this defaults to
  *                                     the repo root.
+ * @param {string} [options.nodeExe]   what runs the agent kit's script
+ *                                     (services/agentKit.js): Electron passes
+ *                                     its own executable; from source, node.
  * @param {(line: string) => void} [options.log]
  * @returns {Promise<{url: string, port: number, close: () => Promise<void>}>}
  */
@@ -100,6 +105,7 @@ export async function startServer(options = {}) {
     staticDir = null,
     version = readVersion(),
     selIndex = DEFAULT_SEL_INDEX,
+    nodeExe = process.execPath,
     log = console.log,
   } = options;
 
@@ -159,6 +165,10 @@ export async function startServer(options = {}) {
   const rtacTests = new RtacTestService({ projects, rtac, jobs, dataDir, acrtac: demo ? demo.demoAcrtacImporter(jobs) : tools.acrtac });
   agent.rtacTests = rtacTests;
   agent.testNetwork = testNetwork;
+  // The same tools for a Copilot agent outside Projector (the Copilot app on
+  // a project's files/ folder): a .github kit in every project.
+  const agentKit = new AgentKit({ agent, projects, nodeExe, log });
+  projects.onReady = (name) => agentKit.write(name);
 
   // The database list can take a while (it spawns the Python bridge) and the
   // server is useful without it — projects on disk are fully browsable — so
@@ -222,6 +232,12 @@ export async function startServer(options = {}) {
   });
 
   const actual = server.address().port;
+  // Where the agent kit's script finds this backend (its port changes with
+  // every start of the packaged app). Then refresh every project's kit.
+  const apiFile = path.join(dataDir, 'api.json');
+  await writeFile(apiFile, `${JSON.stringify({ port: actual, pid: process.pid, version })}\n`)
+    .catch((err) => log(`could not write ${apiFile}: ${err?.message ?? err}`));
+  agentKit.writeAll();
   return {
     port: actual,
     url: `http://127.0.0.1:${actual}`,
@@ -234,6 +250,7 @@ export async function startServer(options = {}) {
      */
     close: () =>
       new Promise((resolve) => {
+        rm(apiFile, { force: true }).catch(() => {});
         tools.terminal.closeAll();
         agent.close();
         relay.closeAll();

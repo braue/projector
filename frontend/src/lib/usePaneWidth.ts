@@ -2,7 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 
 import { saveSettingSoon, setting } from './settings'
 
-// Drag-to-resize width for a vertical pane. One settings key per pane
+// Drag-to-resize width for a vertical pane. The defaults are kept tight (the
+// explorer stays up beside Tools, Todo and the Test network, so its width is
+// paid twice there); a dragged width is remembered. One settings key per pane
 // kind, so panes of the same kind (the left sidebar in the project and the
 // tools, the item tree across inspect/compare/aggregate) share a width that
 // survives restarts.
@@ -96,15 +98,15 @@ function usePaneWidth(key: string, { min, max, fallback }: PaneConfig, floor?: (
 /** The explorer sidebar. Its key is still 'marginWidth', from when it was the
  *  margin, so a width dragged before the workbench carries over. */
 export function useMarginWidth() {
-  return usePaneWidth('marginWidth', { min: 240, max: 560, fallback: 300 })
+  return usePaneWidth('marginWidth', { min: 200, max: 560, fallback: 256 })
 }
 
 /** The tools list. */
 export function useSidebarWidth() {
-  return usePaneWidth('sidebarWidth', { min: 180, max: 560, fallback: 224 })
+  return usePaneWidth('sidebarWidth', { min: 180, max: 560, fallback: 212 })
 }
 
 /** The item tree pane (browse, compare, and aggregate all share it). */
 export function useTreePaneWidth() {
-  return usePaneWidth('treePaneWidth', { min: 220, max: 680, fallback: 320 })
+  return usePaneWidth('treePaneWidth', { min: 200, max: 680, fallback: 280 })
 }

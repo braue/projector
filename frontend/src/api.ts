@@ -1169,52 +1169,6 @@ export function parseSwsetProjectFile(project: string, path: string): Promise<Sw
   return send('/api/tools/swset/parse', 'POST', { project, path })
 }
 
-
-
-// --- the Copilot agent (backend services/agent.js) ---------------------------
-
-export type AgentStatus = 'idle' | 'working' | 'waiting' | 'error'
-
-export type AgentItem =
-  | { id: string; at: number; type: 'user'; text: string }
-  | { id: string; at: number; type: 'assistant'; messageId: string; text: string; done: boolean }
-  | { id: string; at: number; type: 'tool'; toolCallId: string; name: string; summary: string; state: 'running' | 'done' | 'failed'; error?: string | null }
-  | {
-    id: string; at: number; type: 'permission'; requestId: string; kind: string; title: string
-    detail: string | null; note: string | null; canSession: boolean; state: 'pending' | 'approved' | 'denied'
-  }
-  | { id: string; at: number; type: 'versions'; paths: string[]; note: string }
-  | { id: string; at: number; type: 'error'; text: string }
-
-export interface AgentChat {
-  status: AgentStatus
-  model: string | null
-  title: string | null
-  items: AgentItem[]
-}
-
-export interface AgentSignIn {
-  available: boolean
-  authenticated: boolean
-  login: string | null
-  message: string | null
-}
-
-const agentChatUrl = (project: string) => `/api/agent/chats/${encodeURIComponent(project)}`
-
-export const agentSignIn = () => get<AgentSignIn>('/api/agent/status')
-export const agentModels = () => get<{ models: { id: string; label: string }[] }>('/api/agent/models').then((r) => r.models)
-export const agentStatuses = () => get<{ statuses: Record<string, AgentStatus> }>('/api/agent/statuses').then((r) => r.statuses)
-export const agentChat = (project: string) => get<AgentChat>(agentChatUrl(project))
-export const agentSend = (project: string, body: { text: string; model: string | null; allowAll: boolean }) =>
-  send<{ ok: true }>(`${agentChatUrl(project)}/messages`, 'POST', body)
-export const agentAllowAll = (project: string, on: boolean) =>
-  send<{ ok: true }>(`${agentChatUrl(project)}/allow-all`, 'POST', { on })
-export const agentAbort = (project: string) => send<{ ok: true }>(`${agentChatUrl(project)}/abort`, 'POST')
-export const agentDecide = (project: string, requestId: string, decision: 'once' | 'session' | 'deny') =>
-  send<{ ok: true }>(`${agentChatUrl(project)}/permissions/${encodeURIComponent(requestId)}`, 'POST', { decision })
-export const agentReset = (project: string) => send<{ ok: true }>(agentChatUrl(project), 'DELETE')
-
 // --- RTAC testing (backend/services/rtacTests.js) ---------------------------
 
 export interface RtacTestPlanSummary {

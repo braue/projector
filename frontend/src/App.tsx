@@ -8,7 +8,6 @@ import {
   renameProject,
   setProjectArchived,
 } from './api'
-import { AgentView } from './components/AgentView'
 import { CompareView } from './components/CompareView'
 import { FileView, hasFileView } from './components/FileView'
 import { InspectView } from './components/InspectView'
@@ -33,7 +32,6 @@ const AtlasView = lazy(() =>
 import { Button, TextInput } from './components/ui'
 import { TOOLS } from './tools/registry'
 import { ToolsView } from './tools/ToolsView'
-import { setAgentViewing, useAgentLight } from './lib/agent'
 import { errorMessage } from './lib/errors'
 import { onEvent, useConnected } from './lib/events'
 import { toggleTheme } from './lib/theme'
@@ -93,12 +91,6 @@ export default function App() {
   // The current project scopes everything below. The window opens with none —
   // the user picks one from the switcher; null list = still loading it.
   const [project, setProject] = useState<string | null>(null)
-  // The agent's status light follows the open project's chat, and showing
-  // the agent pane marks a finished turn as seen.
-  const agentLight = useAgentLight(project)
-  useEffect(() => {
-    setAgentViewing(pane === 'agent' ? project : null)
-  }, [pane, project])
   const projectList = useProjectList()
   // THE tree — the one sidebar everything lives in. Held with the project it
   // was read for: for the render in which the project changes, the old
@@ -381,7 +373,6 @@ export default function App() {
         setPane('project')
       } },
       { id: 'view.sidebar', label: 'View: Toggle Explorer Sidebar', keybinding: 'Ctrl+B', run: toggleExplorer },
-      { id: 'view.agent', label: 'View: Open Copilot', run: () => showPane('agent') },
       { id: 'view.todo', label: 'View: Open Todo', run: () => showPane('todo') },
       { id: 'view.test', label: 'View: Open Test Network', run: () => showPane('test') },
       { id: 'view.tools', label: 'View: Open Tools', run: () => showPane('tools') },
@@ -522,7 +513,6 @@ export default function App() {
           pane={pane}
           sidebarOpen={explorerShown}
           todoCount={openTodos}
-          agentLight={agentLight}
           onPick={pickActivity}
           onToggleSidebar={toggleExplorer}
         />
@@ -610,18 +600,6 @@ export default function App() {
               )}
             </div>
           </section>
-        )}
-
-        {/* Latched like the others: a half-typed prompt and the scroll
-            position survive a detour, and a reply keeps streaming. */}
-        {opened.has('agent') && (
-          <div className="agent-pane-host" hidden={pane !== 'agent'}>
-            <AgentView
-              project={project}
-              active={pane === 'agent'}
-              onOpenFile={(path) => selectInTree(path)}
-            />
-          </div>
         )}
 
         {opened.has('todo') && (

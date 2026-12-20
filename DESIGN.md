@@ -129,11 +129,15 @@ GitHub Copilot's coding agent, working in the open project (added
 2026-12-19). It is the Copilot SDK (`@microsoft/copilot-sdk`, the runtime the
 Copilot app and CLI run on), so it is the same agent, models and billing.
 
-- **Where**: its own activity-bar item (the sparkle, under Explorer). It
-  fills the editor area beside the explorer, which stays up so a row can be
-  dragged onto the chat: that types its path into the prompt. The icon wears a status light: a turning ring while
-  it works, amber while it waits for an approval, a dot when a turn finished
-  while you were elsewhere (green, or red on an error), cleared by looking.
+- **No pane any more** (removed 2026-12-20): the organization's Copilot policy
+  turns Copilot CLI off, and the SDK is that runtime, so a chat in Projector
+  could never start. Copilot now works from the Copilot desktop app on a
+  project's folder, with the same tools through the agent kit (next section).
+  The window's pane, its activity-bar item and status light, and its client
+  (components/AgentView.tsx, lib/agent.ts) are gone — in git history before
+  this change. The backend below still holds the chat service (its routes
+  and tests) and the tools the kit serves; the bullets describe the chat as
+  it was.
 - **Scope**: everything — read, edit, create, run commands — inside the
   project's `files/` folder (the session's working directory). It works on
   the folder, not on picked files: nothing is attached to a prompt, the open
@@ -210,6 +214,46 @@ Copilot app and CLI run on), so it is the same agent, models and billing.
   pages, 492 MB, 94 s.
 - `PROJECTOR_AGENT_DEMO=1` plays a scripted agent (services/agentDemo.js)
   for working on the pane without a sign-in.
+
+## Copilot outside Projector (the agent kit)
+
+An organization can turn Copilot CLI off — and with it the SDK the pane runs
+on — while the Copilot desktop app stays allowed (added 2026-12-20). Opened on
+a project's `files/` folder, that app reads the folder's `.github/`, so
+Projector keeps one there (services/agentKit.js) and the outside agent gets
+the same rules and tools as the pane's:
+
+- **What is written**: `.github/copilot-instructions.md` (the rules, how to
+  call Projector, and begin_task / finish_task / move_entry), the skills
+  `.github/skills/projector-sel-docs/` and `projector-rtac-testing/` (each a
+  SKILL.md; a skill whose tools are missing — no index — is removed), and
+  `.github/projector/` with `tool.mjs` and its launcher (`tool.cmd` on
+  Windows, `tool` elsewhere). The instructions are a managed block between
+  `projector:begin` / `projector:end`; anything outside it is kept.
+- **Tools stay in the backend.** The script only POSTs
+  `/api/agent/tools/:project/:tool` (args → `{ text }`), which runs
+  `AgentService.externalTools` — the very handlers the pane's session gets —
+  so a skill is a description, never stale code. Its reference is rendered
+  from the tool definitions. The script finds the project from its own path
+  and the backend from `<dataDir>/api.json` (port, pid, version; written on
+  every start, removed on close); with neither it says Projector is not
+  running. node:http, not fetch: rtac_run_test can take many minutes.
+- **No Node needed**: the launcher runs `tool.mjs` with Projector's own
+  executable and `ELECTRON_RUN_AS_NODE=1` (the way VS Code's `code.cmd` does;
+  no fuse turns RunAsNode off). Its absolute path is baked into the launcher
+  and the instructions, so the kit is rewritten at every start and when a
+  project is made or renamed (`projects.onReady`), only where it changed.
+- **Versioning**: begin_task takes a chat turn's baseline; finish_task records
+  every file edited or created since as a version under "Copilot: <note>",
+  hand edits made before it left alone. A second begin_task finishes the open
+  task first. An agent that never calls them leaves its edits as ordinary
+  uncommitted edits. Tasks live in memory: a restart forgets an open one.
+- **Hidden**: dot-entries are not in the explorer and never versioned, and a
+  project copy skips them (lib/fs.js), so the kit never shows in Projector.
+  The pane's own agent may read the same files: they tell it to use its own
+  tools when it has them.
+- **Approvals** are the outside app's: each tool call is a shell command it
+  asks about (or not, as the user set it). The pane's cards do not apply.
 
 ## RTAC testing
 
@@ -365,7 +409,6 @@ after inspecting/comparing a few exports and killed the whole app. Now:
 React/Vite, ui.tsx primitive seam preserved.
 
 ```
-components/AgentView.tsx     the Copilot agent pane (lib/agent.ts: its chats)
 components/workbench/        THE shell: TitleBar, ActivityBar, EditorTabs,
                              CommandPalette, icons
 lib/useEditorTabs.ts         the open tabs (preview/pinned, per project)

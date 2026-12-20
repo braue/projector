@@ -9,6 +9,8 @@
 //   POST   /api/agent/chats/:project/abort        stop the current turn
 //   POST   /api/agent/chats/:project/permissions/:requestId   { decision: once | session | deny }
 //   DELETE /api/agent/chats/:project              start a new chat
+//   POST   /api/agent/tools/:project/:tool        args → { text }: one tool for an
+//          agent outside Projector (the project's .github kit, services/agentKit.js)
 //
 // Everything after a send arrives as `agent` events on /api/events.
 
@@ -63,6 +65,10 @@ function agentRoutes(agent) {
   router.delete('/chats/:project', async (req, res) => {
     await agent.reset(req.params.project);
     res.json({ ok: true });
+  });
+
+  router.post('/tools/:project/:tool', async (req, res) => {
+    res.json({ text: await agent.runTool(req.params.project, req.params.tool, req.body ?? {}) });
   });
 
   return router;

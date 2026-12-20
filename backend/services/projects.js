@@ -52,6 +52,9 @@ class ProjectsService {
     // Called (and awaited) before a project folder is moved or deleted, so
     // anything holding it — the Copilot agent's session — lets go first.
     this.onRelease = null;
+    // Called (not awaited) once a project folder exists under its name — made
+    // or renamed — so the outside agent's kit (services/agentKit.js) is written.
+    this.onReady = null;
   }
 
   // No default project: the UI makes the user name their first one before
@@ -111,6 +114,7 @@ class ProjectsService {
       throw httpError(409, `project already exists: ${trimmed}`);
     }
     await mkdir(projectDir, { recursive: true });
+    this.onReady?.(trimmed);
     this.events?.publish('projects', {});
     return { name: trimmed };
   }
@@ -138,6 +142,7 @@ class ProjectsService {
     this.#drop(name);
     await rename(this.dir(name), to);
     await this.todos?.renameProject(name, trimmed);
+    this.onReady?.(trimmed);
     this.events?.publish('projects', {});
     return { name: trimmed };
   }

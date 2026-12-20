@@ -165,6 +165,8 @@ class AgentService {
     this.sdk = null;
     // project -> chat
     this.chats = new Map();
+    // project -> the open task of an agent outside Projector (beginTask)
+    this.tasks = new Map();
     this.nextId = 1;
   }
 
@@ -381,6 +383,7 @@ class AgentService {
 
   /** A project renamed or deleted: its chat goes (sessions hold the old path). */
   async forget(project) {
+    this.tasks.delete(project);
     if (this.chats.has(project)) await this.reset(project);
   }
 
@@ -444,6 +447,12 @@ class AgentService {
    * the end of the turn sees a moved file as the same file.
    */
   #moveTool(chat) {
+    return this.#moveToolFor(chat.project, () => chat.turn);
+  }
+
+  /** move_entry for a project; `turnOf()` gives the turn whose notes follow
+   *  the move (a chat's, or an outside agent's — see beginTask). */
+  #moveToolFor(project, turnOf) {
     return {
       name: 'move_entry',
       description:
@@ -461,7 +470,7 @@ class AgentService {
       handler: async ({ from, to }) => {
         const source = String(from ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
         const target = String(to ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
-        const { files } = await this.projects.bundle(chat.project);
+        const { files } = await this.projects.bundle(project);
         try {
           const toDir = path.posix.dirname(target) === '.' ? '' : path.posix.dirname(target);
           const fromDir = path.posix.dirname(source) === '.' ? '' : path.posix.dirname(source);
@@ -473,8 +482,9 @@ class AgentService {
         } catch (err) {
           return `Could not move ${source}: ${err?.message ?? err}`;
         }
-        if (chat.turn) {
-          for (const set of [chat.turn.existedBefore, chat.turn.editedBefore]) {
+        const turn = turnOf();
+        if (turn) {
+          for (const set of [turn.existedBefore, turn.editedBefore]) {
             for (const p of [...set]) {
               if (p === source || p.startsWith(`${source}/`)) {
                 set.delete(p);
@@ -486,6 +496,81 @@ class AgentService {
         return `Moved ${source} to ${target}; its version history moved with it.`;
       },
     };
+  }
+
+  // --- an agent outside Projector ---------------------------------------------
+  //
+  // The Copilot app (or any agent) opened on a project's files/ folder gets
+  // the same tools through the folder's .github kit (services/agentKit.js): a
+  // script that POSTs to /api/agent/tools. begin_task / finish_task bracket
+  // its work the way a chat turn is bracketed, so its edits still land as
+  // versions under "Copilot: <note>".
+
+  /** The tools an outside agent can call in `project`, in the SDK's shape. */
+  externalTools(project) {
+    const turnOf = () => this.tasks.get(project) ?? null;
+    const begin = {
+      name: 'begin_task',
+      description:
+        'Start a task. Call it before you change, create or move any file in the project. ' +
+        'note is one line saying what the task is; it labels the versions the task makes.',
+      parameters: {
+        type: 'object',
+        properties: { note: { type: 'string', description: 'What the task is, e.g. "map the 751 trips into the DNP list"' } },
+        required: ['note'],
+      },
+      handler: async ({ note }) => this.beginTask(project, note),
+    };
+    const finish = {
+      name: 'finish_task',
+      description:
+        'Finish the task. Call it when you are done changing files: every file you edited or created since begin_task ' +
+        'becomes a new version under the task\'s note.',
+      parameters: { type: 'object', properties: {} },
+      handler: async () => this.finishTask(project),
+    };
+    return [
+      begin,
+      finish,
+      this.#moveToolFor(project, turnOf),
+      ...selTools(this.selText),
+      ...rtacTools({ tests: this.rtacTests, rtac: this.rtacTests?.rtac, testNetwork: this.testNetwork, project }),
+    ];
+  }
+
+  /** Run one outside tool; its text for the model. 404 for an unknown
+   *  project or tool. */
+  async runTool(project, name, args) {
+    await this.projects.bundle(project);
+    const tool = this.externalTools(project).find((t) => t.name === name);
+    if (!tool) throw httpError(404, `no such tool: ${name}`);
+    return String(await tool.handler(args && typeof args === 'object' ? args : {}));
+  }
+
+  /** begin_task: the baseline a chat turn takes. A task still open is
+   *  recorded first, so nothing it did goes unversioned. */
+  async beginTask(project, note) {
+    const earlier = this.tasks.has(project) ? await this.finishTask(project) : null;
+    const task = { note: noteFor(note), ...(await this.#baseline(project)) };
+    this.tasks.set(project, task);
+    return [
+      earlier && `(The task still open was finished first: ${earlier})`,
+      `Task started: ${task.note}. Edit files in place; call finish_task when you are done.`,
+    ].filter(Boolean).join('\n');
+  }
+
+  /** finish_task: each file the task edited or created becomes a version. */
+  async finishTask(project) {
+    const task = this.tasks.get(project);
+    if (!task) {
+      return 'No task was open, so nothing was recorded. Files you changed show as edited in Projector; ' +
+        'call begin_task before your next change.';
+    }
+    this.tasks.delete(project);
+    const recorded = await this.recordTurn(project, task);
+    if (!recorded.length) return `Task finished (${task.note}); no files changed.`;
+    return [`Task finished. ${recorded.length} file(s) recorded as versions under "${task.note}":`,
+      ...recorded.map((p) => `- ${p}`)].join('\n');
   }
 
   // --- events ------------------------------------------------------------------
